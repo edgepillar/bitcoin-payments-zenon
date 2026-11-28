@@ -1,6 +1,6 @@
 # Draft 0.5 discovery interview guide
 
-Local working draft | Prepared by edgepillar
+Discovery protocol draft | Prepared by edgepillar
 
 Study one already-intended Zenon task and one Lightning-priced offer for the resources to complete it. The proposed window is two weeks and at most three person-days, with up to ten prospective customer interviews and three provider interviews. Count preparation, interviews and synthesis against the time budget. Log elapsed work in person-hours using a day length chosen before the study. Keep successful free-route cases, declines and incomplete records in the cohort. [Discovery protocol](https://github.com/edgepillar/bitcoin-payments-zenon/blob/fd3030aafeeb6c75b7e1ec802563073c2594101a/studies/resource-checkout/docs/experiment-plan.md#first-establish-a-reason-to-pay)
 
@@ -67,7 +67,7 @@ Use `deliverable` when the provider states compatible inventory, delivery and re
 
 ## Record and read the counts
 
-Use one cohort-local `fixture-*` interview alias per interview unit, including a row for a recorded decline or incomplete interview. Update that row if a point is clarified. Use generated aliases that carry no personal meaning. Document how repeat participation was resolved and disclose what remains uncertain. Keep only the fields needed to evaluate the card. Omit names, handles, contact information, wallet data, invoice IDs, exact transaction times and direct quotes. Keep private worksheets and offer pins local. Review small aggregate cells for disclosure risk before any later reporting.
+Use one cohort-local `fixture-*` interview alias per interview unit, including a row for a recorded decline or incomplete interview. Update that row if a point is clarified. Use generated aliases that carry no personal meaning. Document how repeat participation was resolved and disclose what remains uncertain. Keep only the fields needed to evaluate the card. Use only a voluntary funding category, relative timing and cohort-local aliases. Limit interview worksheets to normalized task, route, funding and capacity fields. Keep per-interview rows and worksheets private. Omit direct identifiers, wallet and invoice data, and stable linkage hashes from reporting. Publish aggregate counts after reviewing small cells, overlapping categories and successive releases together for re-identification risk.
 
 The intake counts customers with an already-intended task, no adequate existing route, resolved route classifications and an affirmative choice on the exact offer without a reported incentive. It reports intended existing BTC, fiat and unknown funding among those customers. It also reports adequate free routes and unresolved alternatives. A provider counts at the exact offer when its stated deliverable inventory covers the lot and its reported control group is distinct.
 
