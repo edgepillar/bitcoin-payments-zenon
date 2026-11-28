@@ -1,5 +1,13 @@
 # Changelog
 
+## Draft 0.5 discovery and fixture qualification
+
+- Add the fixed 12-QSR, 500-sat receive card and bounded discovery protocol.
+- Include the signed Go mock fixture and linked synthetic SQLite replay with explicit input and execution scope.
+- Handle the reported LND creation second at the adapter boundary and keep the discovery intake independent of SQLite.
+- Run the packaged Node 22 cases and manifest check on pushes and pull requests.
+- Document held inventory, pinned cadence and rollback references, and the separate qualitative question for multi-operation demand.
+
 ## Draft 0.4 technical supplement 2026 10 28
 
 - Preserve the core Draft 0.3 proposal and discovery-first decision.

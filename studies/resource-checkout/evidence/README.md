@@ -8,4 +8,6 @@ Before an experiment, freeze exact commits and dependency versions, node and wal
 
 Document checks cover the repository's structure, links, source identifiers, language, metadata and commit identity. They do not execute or qualify payment or native chain behavior. Private diagnostics and user records are excluded.
 
+The core manifest covers the study documents and historical export. The [Draft 0.5 manifest and execution evidence](../draft-0.5/README.md#packaged-test-coverage) cover the separate supplement, including its runnable checks and historical results.
+
 The [publication review](publication-review.md) records corrections and review limits. The Word export preserves Draft 0.2; the current Markdown supersedes it. Historical statements about a local draft or earlier source observation are not claims about the repository's current visibility or product readiness.

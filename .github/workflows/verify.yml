@@ -1,0 +1,53 @@
+name: Verify Draft 0.5 fixtures
+
+'on':
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-fixtures:
+    name: Verify manifests and Node 22 fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    env:
+      STUDY_DIRECTORY: studies/resource-checkout/draft-0.5
+    steps:
+      - name: Check out the event head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify the Draft 0.5 manifest
+        run: python3 -B "$STUDY_DIRECTORY/verify.py"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+
+      - name: Test discovery intake without SQLite
+        run: |
+          node --no-experimental-sqlite --test --test-reporter=tap \
+            "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.test.mjs" 2>&1 |
+            awk '{print} /\(node:[0-9]+\).*Warning:/ {warned = 1} END {exit warned ? 1 : 0}'
+
+      - name: Test LND timing and linked SQLite replay
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/draft-05-replay.XXXXXX")"
+          cp -- "$STUDY_DIRECTORY/fixtures/provider-vm.json" "$scratch/provider-vm.json"
+          for file in lnd-same-second lnd-same-second-expiry provider-vm-replay; do
+            : > "$scratch/$file.sqlite"
+            : > "$scratch/$file.sqlite-journal"
+          done
+          SPV_TASK_SCRATCH="$scratch" node --disable-warning=ExperimentalWarning --test --test-reporter=tap \
+            "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-lookup.test.mjs" \
+            "$STUDY_DIRECTORY/qsr-checkout-native/qsr-provider-vm-replay.test.mjs" 2>&1 |
+            awk '{print} /\(node:[0-9]+\).*Warning:/ {warned = 1} END {exit warned ? 1 : 0}'

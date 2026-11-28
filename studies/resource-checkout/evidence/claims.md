@@ -1,6 +1,6 @@
 # Claim ledger
 
-Draft 0.3. These classifications describe the research evidence. They do not establish deployed behavior.
+The core claim ledger carries forward the Draft 0.3 and 0.4 source and proposal classifications. Draft 0.5 adds the fixture and acceptance boundaries below.
 
 | ID | Statement | Classification | Evidence or next boundary |
 | --- | --- | --- | --- |
@@ -14,11 +14,19 @@ Draft 0.3. These classifications describe the research evidence. They do not est
 | C08 | Dynamic Plasma or another upgrade is active on the selected live chain. | Not established by this preparation | [S19](https://github.com/zenon-network/go-zenon/blob/77ba9c7ee8c881e90911946756cdb67d8b586043/common/types/spork.go); binary, chain and enforcement evidence are separate acceptance inputs. |
 | C09 | The proposed numeric sample sizes and commercial filters are measured outcomes. | False interpretation | They are planning choices in the [experiment plan](../docs/experiment-plan.md). |
 | C10 | Offering BTC checkout increases total task completion or broad bitcoin adoption. | Not established | Record task completion and payment share separately; a small crypto native sample cannot establish mainstream adoption. |
-| C11 | The proposed adapter is implemented, independently accepted or ready for real value. | Not established | There is no implementation in this repository; demand, engineering and operator gates remain open. |
+| C11 | The proposed adapter is implemented, independently accepted or ready for real value. | Not established | The packaged implementation uses synthetic adapters and a local journal. Demand, live operator recovery and real-value qualification remain open. |
 | C12 | A fusion entry automatically expires at its expiration height, or the customer selects its native lock period. | Incorrect for the reviewed implementation | [S06](https://github.com/zenon-network/go-zenon/blob/bb39e31c608dc397a91b98b21b096bca99a9f4d6/vm/embedded/implementation/plasma.go) sets a cancellation eligibility height; a later owner cancellation is a separate action. Longer retention is an operator promise. |
 | C13 | Settled BTC-denominated Lightning invoices prove customers spent an existing BTC balance. | Not established | Funding may be converted fiat or an incentive; [S01](https://github.com/spiralxyz/bitcoin-payments/blob/5320295278e7ce3b5e1cb2d196def7a0fde3d729/README.md) distinguishes spending from payment rails. Report self-report and unknown funding separately. |
 | C14 | Distinct pseudonymous enrollment units establish an equal number of different humans. | Not established | The privacy-preserving experiment does not collect identity or certify Sybil resistance. |
 | C15 | A fork's default README proves its separate redesign branch or release is complete. | Not established | Branch-specific work requires its own source and release evidence; the context appendix limits the cited snapshot. |
 | C16 | Existing Plasma Bot mechanisms already satisfy the proposed paid-order contract. | Not established | The existing executor, reconciliation, recycling and queue are reuse candidates. [S57](https://github.com/0x3639/plasma.bot/blob/ada5a03a458c17c18083fcc099276248e8f611fe/backend/src/services/fuseExecutor.ts) [S58](https://github.com/0x3639/plasma.bot/blob/ada5a03a458c17c18083fcc099276248e8f611fe/backend/src/cron/reconcile.ts) [S59](https://github.com/0x3639/plasma.bot/blob/ada5a03a458c17c18083fcc099276248e8f611fe/backend/src/services/unfuse.ts) [S60](https://github.com/0x3639/plasma.bot/blob/ada5a03a458c17c18083fcc099276248e8f611fe/backend/src/services/sendQueue.ts) identify boundaries that still need adaptation and acceptance. |
 
-No new native runtime, live chain, wallet, swap or product benchmark evidence was created by preparing these documents. Failed or unknown prior results are not overwritten by document revisions.
+## Draft 0.5 fixture claims
+
+| ID | Statement | Classification | Evidence or next boundary |
+| --- | --- | --- | --- |
+| C17 | A pinned provider mock restored one 10-QSR lot through its original cancellation and receive. | Recorded Go mock VM | [Provider execution budget](../draft-0.5/draft-0.5-discovery-appendix.md#provider-execution-budget). Confirm elapsed exposure on the chosen runtime. |
+| C18 | An intervening provider block can leave the original 10 QSR committed after a spendable return is observed in the replay. | Synthetic SQLite observation | [Operator reconciliation boundary](../draft-0.5/draft-0.5-discovery-appendix.md#operator-reconciliation-boundary). The held state requires a qualified manual resolution procedure. |
+| C19 | The packaged fixture tests and recorded earlier campaigns have distinct execution scopes. | Current fixture checks and historical receipts | [Packaged test coverage](../draft-0.5/README.md#packaged-test-coverage), [machine-readable evidence](../draft-0.5/evidence.json). |
+
+Demand for the prepared offer, authenticated wallet and node observations, and real-value operation remain separate acceptance questions.

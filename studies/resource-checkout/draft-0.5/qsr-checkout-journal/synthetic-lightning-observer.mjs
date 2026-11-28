@@ -12,7 +12,7 @@ function recordedOutcome(order) {
 
 /**
  * Connects an order to a trusted, synchronous reader of local invoice fixtures.
- * The reader receives the payment ID stored with the order. The caller supplies
+ * The reader receives the order's payment ID and creation time. The caller supplies
  * only an order ID. Neither this module nor the fixture contract verifies
  * evidence from a real payment provider.
  */
@@ -31,7 +31,7 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice }
 
       let invoice;
       try {
-        invoice = readFixtureInvoice(order.paymentId);
+        invoice = readFixtureInvoice(order.paymentId, order.createdAt);
       } catch {
         return { status: 'unavailable', orderId };
       }

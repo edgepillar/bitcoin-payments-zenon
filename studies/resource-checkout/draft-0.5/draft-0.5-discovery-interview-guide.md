@@ -46,6 +46,8 @@ The intake returns offer SHA-256 `d160e8f91e4018839ff5a33b451b1df0f1ec269429039e
 3. Show the single price and service conditions on the card. Ask what the person would choose for this task with existing routes available. Would they pay the stated price under these terms, decline or remain undecided? Record the shown offer even when the answer is a decline.
 4. If the person would choose the offer, ask optionally how they would fund it. Use `existing-btc`, `fiat-conversion`, `incentive` or `unknown`. This is a report of intended funding. [Spiral's Bitcoin spending question](https://github.com/spiralxyz/bitcoin-payments/blob/5320295278e7ce3b5e1cb2d196def7a0fde3d729/README.md)
 
+If a bot or agent operator declines the fixed card, optionally ask how many completed operations in a week or month would matter and what total price they would consider for a multi-operation capacity package. Record that as a qualitative note in the private worksheet. The primary intake keeps the original fixed-card choice and offer pin. For illustration, 500 sats over 1,000 verified completions is 0.5 sats per completion, and 2,000 sats over 400 is 5 sats per completion. These are pricing sensitivities for a different workload.
+
 Record the task as `present`, `absent` or `unknown` based on the first prompt. For each route, record a relative delay or range and, where known, the number of reported attempts that met the requirement and the number tried. Use these notes to assign the route state.
 
 | Route state | When to use it |
@@ -77,7 +79,7 @@ If a later pilot has sufficient reporting coverage, record the aggregate sats pr
 
 ## Run the local intake
 
-From the journal directory, put the completed offer object in `offer.json` and the bounded cohort in `discovery-snapshot.json`. The report emits counts and the declared source. Use `interview-recorded` for a cohort of recorded interviews and `synthetic` for an exercise. The source label records the caller's classification.
+Use Node.js 22 and the journal directory. Put the completed offer object in `offer.json` and the bounded cohort in `discovery-snapshot.json`. The report emits counts and the declared source. Use `interview-recorded` for a cohort of recorded interviews and `synthetic` for an exercise. The source label records the caller's classification.
 
 ```sh
 node qsr-discovery-intake.mjs --pin-offer < offer.json

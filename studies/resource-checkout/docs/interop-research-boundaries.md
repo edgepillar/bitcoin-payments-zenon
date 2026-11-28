@@ -15,7 +15,7 @@ This note records optional conversion research. The first proposed product remai
 | Zenon PTLC | A conditional native contract and client-protocol research input. It does not itself create cross-chain liquidity, a Lightning channel or guaranteed service delivery. |
 | Treasury conversion | A separately specified inventory operation. Fast provider or LP payout before swap completion can introduce credit exposure; it is not request-scale atomic settlement. |
 
-Ferry's [security model](https://github.com/sol-znn/ferry-web/blob/c913cb9e44792b7167a2547fba6b031352939cc7/docs/SECURITY.md) and [testing plan](https://github.com/sol-znn/ferry-web/blob/c913cb9e44792b7167a2547fba6b031352939cc7/docs/TESTING.md) are source observations, not this proposal's independent acceptance of the client or deployment. Small transaction value does not resolve missing refund evidence.
+Ferry's [security model](https://github.com/sol-znn/ferry-web/blob/c913cb9e44792b7167a2547fba6b031352939cc7/docs/SECURITY.md) and [testing plan](https://github.com/sol-znn/ferry-web/blob/c913cb9e44792b7167a2547fba6b031352939cc7/docs/TESTING.md) are source observations, not this proposal's independent acceptance of the client or deployment. The [dated Ferry review S69](https://github.com/sol-znn/ferry-web/blob/c913cb9e44792b7167a2547fba6b031352939cc7/docs/REVIEW-2026-09.md) supplies correction context for that same source snapshot. Refund and deployment acceptance require their own execution evidence.
 
 ## Reclaim authorization added after the original PTLC work
 

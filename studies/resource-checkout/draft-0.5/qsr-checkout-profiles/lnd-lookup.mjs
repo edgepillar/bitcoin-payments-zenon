@@ -29,7 +29,7 @@ function positiveInt64(value) {
   return Number.isSafeInteger(number) ? number : null;
 }
 
-function normalizeInvoice(response, hash, paymentId) {
+function normalizeInvoice(response, hash, paymentId, createdAt) {
   if (response == null) return null;
   const { network, issuer, invoice } = response;
   if (network !== fixtureProfile.network || issuer !== fixtureProfile.receiver || !invoice) return false;
@@ -44,7 +44,10 @@ function normalizeInvoice(response, hash, paymentId) {
   const paidMsat = positiveInt64(invoice.amt_paid_msat);
   const seconds = positiveInt64(invoice.settle_date);
   if (paidMsat === null || seconds === null || !Number.isSafeInteger(seconds * 1_000)) return false;
-  return { ...normalized, paidMsat, settledAt: seconds * 1_000 };
+  const secondStart = seconds * 1_000;
+  // The invoice's creation time bounds settlement within its first reported second.
+  const sameSecond = secondStart < createdAt && createdAt - secondStart < 1_000;
+  return { ...normalized, paidMsat, settledAt: sameSecond ? createdAt : secondStart };
 }
 
 /** Normalize LND REST-shaped fixtures into the existing journal observer. */
@@ -52,11 +55,11 @@ export function createLndFixtureObserver({ journal, readFixtureLookup }) {
   if (typeof readFixtureLookup !== 'function') throw new TypeError('A fixture lookup is required');
   return createSyntheticLightningObserver({
     journal,
-    readFixtureInvoice(paymentId) {
+    readFixtureInvoice(paymentId, createdAt) {
       const hash = lookupHash(paymentId);
       if (hash === null) return false;
       const lookup = { method: 'GET', path: `/v1/invoice/${hash}` };
-      return normalizeInvoice(readFixtureLookup(lookup), hash, paymentId);
+      return normalizeInvoice(readFixtureLookup(lookup), hash, paymentId, createdAt);
     },
   });
 }

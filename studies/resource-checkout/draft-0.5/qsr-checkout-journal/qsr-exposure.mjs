@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { isFixtureId } from './journal.mjs';
+import { isFixtureId } from './fixture-profiles.mjs';
 
 const clock = 'fixture-tick';
 const scopeFields = ['profile', 'chainId', 'owner', 'token'];

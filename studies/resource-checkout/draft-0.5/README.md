@@ -26,11 +26,22 @@ From the root of that checkout, set CHECKOUT_VERIFY to the absolute path of the 
       -ldflags='-s -w' -timeout=120s -run '^TestCheckoutProviderNativePlasma$' ./vm/embedded/checkoutfixture \
       | python3 -B "$CHECKOUT_VERIFY" --check-go-output
 
-The Node v26.5.0 test uses built-in SQLite, a 5-sat fixture invoice and a simulated publisher. For the SQLite replay, use an owned writable directory containing the included [normalized Go transcript](fixtures/provider-vm.json) named provider-vm.json and the two precreated empty regular files provider-vm-replay.sqlite and provider-vm-replay.sqlite-journal. The supplied transcript supports a standalone replay. Run the following from the supplement directory with network access denied.
+The linked replay uses the supplied [normalized Go transcript](fixtures/provider-vm.json), a 5-sat fixture invoice and a simulated publisher. The recorded Node v26.5.0 capture used its original dependency pins. Use Node.js 22.23.5 to run the current packaged replay. In an owned writable directory, supply provider-vm.json and the two empty regular files provider-vm-replay.sqlite and provider-vm-replay.sqlite-journal. Run from the supplement directory with network access denied. The command filters Node 22's SQLite ExperimentalWarning class for the SQLite test only.
 
-    SPV_TASK_SCRATCH="$CHECKOUT_REPLAY_DIRECTORY" node --test --test-reporter=tap qsr-checkout-native/qsr-provider-vm-replay.test.mjs
+    SPV_TASK_SCRATCH="$CHECKOUT_REPLAY_DIRECTORY" node --disable-warning=ExperimentalWarning --test --test-reporter=tap qsr-checkout-native/qsr-provider-vm-replay.test.mjs
 
-The [machine-readable evidence](evidence.json) records the two completed source-bound runs and the preceding local results. The manifest records the archived Draft 0.4 base and hashes the supplement files and repository README. The included fixture uses synthetic aliases and protocol observations. Runtime deployment, customer demand, elapsed provider recovery and operator acceptance are separate study gates.
+## Packaged test coverage
+
+| Check | Scope |
+| --- | --- |
+| Discovery intake | Four cases, including the CLI stderr check, run with Node 22's SQLite module disabled. |
+| LND timing | Two cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen and first observation at expiry. |
+| Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
+| Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
+
+The [verification workflow](../../../.github/workflows/verify.yml) runs the manifest check and the seven Node cases on pushes and pull requests. It pins Node.js 22.23.5, prepares empty scratch files for the SQLite cases and checks for unexpected runtime warnings. The discovery tests run without a warning filter. Only the SQLite test command filters the experimental-warning type used by Node 22's built-in SQLite.
+
+The [machine-readable evidence](evidence.json) identifies the earlier recorded campaign, profile and recovery runs separately. Their original suites and dependency pins belong to the recorded execution scope. The included replay uses the normalized transcript with the current packaged source. Runtime deployment, customer demand, elapsed provider recovery and operator acceptance are separate study gates.
 
 ## Verify the snapshot
 

@@ -1,8 +1,10 @@
 # Bitcoin checkout for Zenon resource services
 
-**Draft research proposal. No production implementation, executed pilot or adoption result is claimed.**
+**Draft 0.5 research and synthetic qualification.**
 
 Draft 0.4 adds a technical supplement to the unchanged Draft 0.3 core proposal: a [compatibility matrix](docs/compatibility-matrix.md), [optional interoperability boundaries](docs/interop-research-boundaries.md) and a [supplement review](evidence/technical-supplement-review.md). These additions do not expand the first product's dependency set.
+
+Draft 0.5 adds a fixed receive offer, a bounded interview protocol, synthetic Go and SQLite evidence, and a Node 22 verification workflow. The proposed operator and commercial gates remain open. [Draft 0.5 package](draft-0.5/README.md)
 
 This study asks whether a customer who already needs Zenon resources would pay BTC over Lightning for a provider to supply plasma to a chosen beneficiary address. The provider uses its own QSR inventory. The customer need not acquire QSR for that resource service, although the underlying task may still require a Zenon wallet and other assets.
 
@@ -14,6 +16,7 @@ The proposed starting point is an optional BTC checkout around an existing resou
 
 | Document | What it contains |
 | --- | --- |
+| [Draft 0.5 discovery and fixtures](draft-0.5/README.md) | Fixed offer, reproducible checks, recorded executions and operator reconciliation boundary |
 | [Reviewer brief](docs/reviewer-brief.md) | The current decision, fit with Spiral's goal and the strongest objections |
 | [Proposal](docs/proposal.md) | Customer need, the incremental service, Lightning baselines, evidence limits and deliverables |
 | [Architecture](docs/architecture.md) | Immutable orders, inventory, signer boundaries, delivery observations and recovery |
@@ -42,12 +45,12 @@ A settled Lightning invoice also does not establish that a customer spent a held
 
 ## Evidence status
 
-Source observations are dated through 28 October 2026. A source file, merged change, release, developer report and actual deployed behavior are different evidence levels. Draft 0.3 records reviewed GitHub file commits, content hashes and dated PR/release observations. External pages and repository metadata retain explicit limits. This source register is not an execution manifest.
+The core source register preserves its 28 October 2026 observation boundary. Draft 0.5 cites additional pinned sources in its own [evidence appendix](draft-0.5/draft-0.5-discovery-appendix.md). A source file, merged change, release, developer report and actual deployed behavior are different evidence levels. Draft 0.3 records reviewed GitHub file commits, content hashes and dated PR/release observations. External pages and repository metadata retain explicit limits. This source register is not an execution manifest.
 
-This repository contains research documents and a prior document export. It does not contain a payment adapter implementation. No native runtime tests, hosted product tests, live payments, activation checks or pilot were executed as part of this repository preparation. Document integrity and privacy checks do not qualify the proposed system.
+The published prototype uses synthetic Lightning observations and SQLite state. The [Draft 0.5 verification instructions](draft-0.5/README.md) distinguish the packaged checks from earlier executions on their recorded inputs. Native Go results use a pinned mock VM. Operator, live payment, active-rule and discovery evidence belong to the later acceptance gates.
 
 ## Independence and draft status
 
-Prepared by **edgepillar** for possible discussion of the questions raised in Spiral's [bitcoin payments report](https://github.com/spiralxyz/bitcoin-payments). This is independent research, not a statement on behalf of Spiral, Zenon maintainers, Plasma Bot or any other project. No submission, partnership, endorsement, funding or maintainer commitment is implied.
+Prepared by **edgepillar** for possible discussion of the questions raised in Spiral's [bitcoin payments report](https://github.com/spiralxyz/bitcoin-payments/blob/5320295278e7ce3b5e1cb2d196def7a0fde3d729/README.md). This is independent research, not a statement on behalf of Spiral, Zenon maintainers, Plasma Bot or any other project. No submission, partnership, endorsement, funding or maintainer commitment is implied.
 
 See [CHANGELOG](CHANGELOG.md), [contribution guidance](CONTRIBUTING.md) and [NOTICE](NOTICE.md).

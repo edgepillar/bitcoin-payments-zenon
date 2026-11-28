@@ -1,126 +1,126 @@
 {
-  "schema_version": 2,
-  "status": "DRAFT_DOCUMENT_PACKAGE",
-  "draft_revision": "0.4",
   "author_alias": "edgepillar",
-  "research_snapshot_date": "2026-10-28",
-  "source_count": 73,
-  "interpretation": "File integrity only. No product tests, live payments, activation or independent security acceptance is established.",
+  "draft_revision": "0.5",
   "files": [
     {
-      "path": ".gitattributes",
       "bytes": 33,
+      "path": ".gitattributes",
       "sha256": "1f8c318361d861156b839e417ce721148a002443073ab6cd60303aac7b9d7873"
     },
     {
-      "path": ".gitignore",
       "bytes": 123,
+      "path": ".gitignore",
       "sha256": "edd198430c6909ee75346625090f4e0b653b5e9a0a651cb55fc114b2c32f774c"
     },
     {
+      "bytes": 3975,
       "path": "CHANGELOG.md",
-      "bytes": 3401,
-      "sha256": "208e7fac0220d487701919f644da9318c4dbec2a5cab018a3d38db3917b697b9"
+      "sha256": "6c269e8ff402c365952c713af084f5bc482bf2aeca1e0301760336a7dada1b96"
     },
     {
-      "path": "CONTRIBUTING.md",
       "bytes": 1333,
+      "path": "CONTRIBUTING.md",
       "sha256": "01e489e212cc546dc56d3c1e646869a3438d2218ccd8bc4d21d8c4613801041d"
     },
     {
-      "path": "NOTICE.md",
       "bytes": 631,
+      "path": "NOTICE.md",
       "sha256": "52b640ed1e650baa9ca744f483a3c39de51b01958f7d9f9123d8eb577f2aa4ca"
     },
     {
+      "bytes": 6378,
       "path": "README.md",
-      "bytes": 5828,
-      "sha256": "fae1c4bb88a021c15aa9710d7b28de66cf091e3988f9a8627648150c38540dd7"
+      "sha256": "0b3492c828c3a5c927bd5ded3321cb154c076a0e13415cf0f4d438c969a1fec1"
     },
     {
-      "path": "docs/architecture.md",
       "bytes": 15776,
+      "path": "docs/architecture.md",
       "sha256": "26ec22374a1b034fff3418b871dc4a49b40f8c7dd66c6cf796314b225f02d263"
     },
     {
-      "path": "docs/compatibility-matrix.md",
       "bytes": 6775,
+      "path": "docs/compatibility-matrix.md",
       "sha256": "c0f364a85d3dfff2447329870d7e82b0636ef0533902b0b54777c2ae661cce9c"
     },
     {
-      "path": "docs/critical-review.md",
       "bytes": 14490,
+      "path": "docs/critical-review.md",
       "sha256": "68fcedbea109379c5846d7a9f00653bde5cbf7c2f920ce5c5eef95c9c457c7e9"
     },
     {
-      "path": "docs/ecosystem-context.md",
       "bytes": 9274,
+      "path": "docs/ecosystem-context.md",
       "sha256": "84fe19f3d217aebf93d67fda231ea6738e61d4b51d3d2f8c55fa31954a82649a"
     },
     {
-      "path": "docs/experiment-plan.md",
       "bytes": 13631,
+      "path": "docs/experiment-plan.md",
       "sha256": "410be2e28abb09ec4d1cf3c29aa93e7cf9e61d782a792e96989adbb5691a732d"
     },
     {
+      "bytes": 6140,
       "path": "docs/interop-research-boundaries.md",
-      "bytes": 5940,
-      "sha256": "e7640309264c403e8c281cc03b0b9bbca2d4bc5403662c98ecd1f09827b06e48"
+      "sha256": "4c558830b70780c93781e0d65d8588656b518dfacdc7a69e66437a18875929ae"
     },
     {
-      "path": "docs/proposal.md",
       "bytes": 12714,
+      "path": "docs/proposal.md",
       "sha256": "e51a0045a80599484ec1c60db7c3595309b1c5ad2f4a6c6cf48cf481f81c5c02"
     },
     {
-      "path": "docs/reviewer-brief.md",
       "bytes": 4345,
+      "path": "docs/reviewer-brief.md",
       "sha256": "2507bb9cc6c376dddcb8e685a7cca0168982c2f4bcd3d1e867d3073165054843"
     },
     {
-      "path": "docs/submission-draft.md",
       "bytes": 6504,
+      "path": "docs/submission-draft.md",
       "sha256": "574e120bde9ef3539d185458fa7b922d8b95868e79510b508df11c3505e884e6"
     },
     {
+      "bytes": 1755,
       "path": "evidence/README.md",
-      "bytes": 1506,
-      "sha256": "2d9eae8181b4abda78b450b567fe75f477231b6fca1b4d5bcb315d8fbac50b0f"
+      "sha256": "c966631acbd3df3b49b1d5bbbceccd3720ae122db4c0a3c17e490421697de243"
     },
     {
+      "bytes": 6823,
       "path": "evidence/claims.md",
-      "bytes": 5759,
-      "sha256": "a64a204d54869f9f81281a18a7c1a524471438c80053652d545e1bac631a9ed8"
+      "sha256": "aae7c029b241e46725b10a8f23f76a66e21467152787700a102439c10a6b6b1a"
     },
     {
-      "path": "evidence/publication-review.md",
       "bytes": 7370,
+      "path": "evidence/publication-review.md",
       "sha256": "c4beaba1876cbc3a3fe890381d53e74e2a897e0a04db1beb958711da235e07d8"
     },
     {
-      "path": "evidence/sources.json",
       "bytes": 84578,
+      "path": "evidence/sources.json",
       "sha256": "be9b456c3caca60c4ebcb0bb24a95747b2f676b93cc64a0221a49b9fdf2f3c9e"
     },
     {
-      "path": "evidence/sources.md",
       "bytes": 20136,
+      "path": "evidence/sources.md",
       "sha256": "597d0413625977d5050dafa12af01f1eac21cb3c1f364d6a7b4483d38fddb11b"
     },
     {
-      "path": "evidence/technical-supplement-review.md",
       "bytes": 3968,
+      "path": "evidence/technical-supplement-review.md",
       "sha256": "5b3116614eaac54a28ccbfbf9beeb69788d216d7729e50c9e7c87df0bd0c144e"
     },
     {
-      "path": "exports/README.md",
       "bytes": 697,
+      "path": "exports/README.md",
       "sha256": "87e7a638cfefc3ad4a4fa02b8dba9c873285bcb2e34cda8da9059f4e8b26abb9"
     },
     {
-      "path": "exports/proposal-v0.2.docx",
       "bytes": 130622,
+      "path": "exports/proposal-v0.2.docx",
       "sha256": "d366722036b26b504cf06c7266ed6f7f9c757c8b4e095f83312c4680435192e9"
     }
-  ]
+  ],
+  "interpretation": "File integrity for the core study and historical export. The separate Draft 0.5 package binds fixture sources and evidence.",
+  "research_snapshot_date": "2026-10-28",
+  "schema_version": 2,
+  "source_count": 73,
+  "status": "DRAFT_DOCUMENT_PACKAGE"
 }

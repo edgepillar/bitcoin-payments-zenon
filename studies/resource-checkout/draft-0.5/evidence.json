@@ -69,6 +69,30 @@
     "checkout_sats": 500,
     "terms_sha256": "606663da93e54344175c013f89de2cf35f73fb363f306065bce413f527b4a38b"
   },
+  "packaged_checks": {
+    "ci_suites": {
+      "discovery_intake": {
+        "cases": 4,
+        "file": "qsr-checkout-journal/qsr-discovery-intake.test.mjs"
+      },
+      "linked_sqlite_replay": {
+        "cases": 1,
+        "file": "qsr-checkout-native/qsr-provider-vm-replay.test.mjs",
+        "input": "fixtures/provider-vm.json"
+      },
+      "lnd_timing": {
+        "cases": 2,
+        "file": "qsr-checkout-profiles/lnd-lookup.test.mjs"
+      }
+    },
+    "manifest": "verify.py",
+    "manual_go_fixture": {
+      "cases": 1,
+      "file": "qsr-checkout-native/checkout_provider_plasma_test.go"
+    },
+    "node": "v22.23.5",
+    "workflow": ".github/workflows/verify.yml"
+  },
   "previous_offline_runs": {
     "go_receipt_replay": {
       "actual_exit": 0,
@@ -96,6 +120,12 @@
       "output_complete": true,
       "passed": 3
     }
+  },
+  "recorded_execution_scope": {
+    "earlier_recovery": "Historical joined and three-process receipts from the recorded earlier journal source. Their original suites are external to the packaged checks.",
+    "go_vm": "Pinned Go mock execution. Included test source; separate toolchain.",
+    "linked_sqlite": "Historical Node v26.5.0 capture with its original dependency pins. The packaged CI replay executes current source with the same normalized input.",
+    "previous_offline_runs": "Historical receipts. The original 80-case campaign, LND and Plasma Bot profile suites, and six-case Go receipt replay are external to the packaged checks."
   },
   "reference_profiles": {
     "lightning": {
