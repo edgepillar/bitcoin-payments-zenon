@@ -1,0 +1,129 @@
+{
+  "base_commit": "fd3030aafeeb6c75b7e1ec802563073c2594101a",
+  "earlier_recovery": {
+    "go_return_input": {
+      "capture_sha256": "28979fc9c4f300ef2652d09e12e77b2a006aa3bdf2fa297d6a8b070deffcdbd3",
+      "fixture_sha256": "4e6227984f175d8fb9b68d476dec2e100101e4d86b087b4863d7fdcb696e8d8d",
+      "revision": "e89f91f68b922a65370b7ffd9cfe860045a99b29"
+    },
+    "joined_checkout": {
+      "actual_exit": 0,
+      "capture_bytes": 577,
+      "capture_sha256": "dfb15efcfa194372a36d32e767aef2bbbc4e43f387de9a2fd51eaa4c1cdad1a6",
+      "input_pins_sha256": "559fe9ff14803b84b927578baad04ed5a88336f989d7b9fba3b13d2059fd87e8",
+      "journal_source_sha256": "d9d1386a0cda1cad01e83a0856961104fe0c841713bb97aba432e592ba5c219e",
+      "node": "v26.5.0",
+      "output_complete": true,
+      "passed_cases": 2,
+      "return_fixture_sha256": "4e6227984f175d8fb9b68d476dec2e100101e4d86b087b4863d7fdcb696e8d8d",
+      "test_source_sha256": "48381d650828b872f3849e5c73099a5b212ddfb11d849cb0b8a98c9d638681b9"
+    },
+    "three_process_recovery": {
+      "actual_exit": 0,
+      "capture_bytes": 860,
+      "capture_sha256": "b03d382c62f33115ee9159bff57c742674da513fbaf3b48288cb91a243c4ec1d",
+      "input_pins_sha256": "7729dcbf447f85d6acb44d7d4b4c84f95d22c50f08d86ad287366dca2c356217",
+      "journal_source_sha256": "d9d1386a0cda1cad01e83a0856961104fe0c841713bb97aba432e592ba5c219e",
+      "node": "v26.5.0",
+      "output_complete": true,
+      "passed_cases": 2,
+      "return_fixture_sha256": "4e6227984f175d8fb9b68d476dec2e100101e4d86b087b4863d7fdcb696e8d8d",
+      "test_source_sha256": "d4e3d73c5f67ac4f0400b69a4919f11bac56cc184c25d69e90ea30691b70257c"
+    }
+  },
+  "go_vm": {
+    "actual_exit": 0,
+    "cancellation_height": 3628,
+    "canonical_fixture_sha256": "bfd75f3920c6bdd250a6aac32a3b2cf601fe292352acf36f5be92c609092b6d6",
+    "capture_bytes": 2401514,
+    "capture_sha256": "9ef037fdb711d8072c1211ddd13983d8215e78b6723254f9c540c5c7977464d0",
+    "compile_source_sha256": "09afd8748fc5d6942fb4a482b1ec28ad2a0c4ceb93594fc2f85b9099165e39b7",
+    "debit_height": 21,
+    "eligibility_height": 3621,
+    "input_pins_sha256": "9f74af961cdd892413d86bd3eff3e017f8bc030e893393280b4982b01e5b7223",
+    "output_complete": true,
+    "passed_cases": 1,
+    "platform": "go version go1.27.2 darwin/arm64",
+    "restored_qsr_atoms": "1000000000",
+    "revision": "e89f91f68b922a65370b7ffd9cfe860045a99b29",
+    "spendable_height": 3636
+  },
+  "linked_sqlite": {
+    "actual_exit": 0,
+    "canonical_fixture_sha256": "bfd75f3920c6bdd250a6aac32a3b2cf601fe292352acf36f5be92c609092b6d6",
+    "input_pins_sha256": "d1d8c69b263d76e895a0c7f4f2e5f822d265f1fc0c8b0f699e7aa4648d260e17",
+    "intervening_frontier_committed_qsr": 10,
+    "intervening_frontier_journal_returns": 0,
+    "native_capture_sha256": "9ef037fdb711d8072c1211ddd13983d8215e78b6723254f9c540c5c7977464d0",
+    "node": "v26.5.0",
+    "output_complete": true,
+    "passed_cases": 1,
+    "replay_capture_sha256": "80119c5ea55f3e9be5ff200397120679e253e9b8223b47a31bb09a5d3a650a5b"
+  },
+  "offer": {
+    "allocation_qsr": 12,
+    "buyer_case_available_plasma": 25200,
+    "buyer_case_capture_sha256": "28979fc9c4f300ef2652d09e12e77b2a006aa3bdf2fa297d6a8b070deffcdbd3",
+    "buyer_case_receive_charge": 23142,
+    "card": "draft-0.5-discovery-offer.md",
+    "checkout_sats": 500,
+    "terms_sha256": "606663da93e54344175c013f89de2cf35f73fb363f306065bce413f527b4a38b"
+  },
+  "previous_offline_runs": {
+    "go_receipt_replay": {
+      "actual_exit": 0,
+      "capture_sha256": "764efd42f9a25c73905de74994e2837ef2963342179c39774e5b7d5df59ddfb5",
+      "output_complete": true,
+      "passed": 6
+    },
+    "journal_regression": {
+      "actual_exit": 0,
+      "capture_sha256": "f2fb8983265a6f4ba10858aaadf95aa27180729f22c229095c3affa760bf32dd",
+      "distinct_cases": 80,
+      "output_complete": true,
+      "passed_executions": 1600,
+      "rounds": 20
+    },
+    "lnd_observer": {
+      "actual_exit": 0,
+      "capture_sha256": "3b7e7b017ddabb3c0c0c92355fa3f6dbbb696c115cf5561676df3313b694e77c",
+      "output_complete": true,
+      "passed": 5
+    },
+    "plasma_bot": {
+      "actual_exit": 0,
+      "capture_sha256": "59fdd6e5a5d2fd8f61a13539a70b35813e23bdb7c360f113574eb4b4109c0de3",
+      "output_complete": true,
+      "passed": 3
+    }
+  },
+  "reference_profiles": {
+    "lightning": {
+      "id": "lnd-lookup-invoice-rest",
+      "method": "GET /v1/invoice/{r_hash_str}",
+      "release": "v0.18.5-beta",
+      "revision": "4ccf4fc24c750d098cf24566ef4bbc0311c7d476",
+      "sources": [
+        "https://github.com/lightningnetwork/lnd/blob/4ccf4fc24c750d098cf24566ef4bbc0311c7d476/lnrpc/lightning.proto",
+        "https://github.com/lightningnetwork/lnd/blob/4ccf4fc24c750d098cf24566ef4bbc0311c7d476/lnrpc/lightning.yaml",
+        "https://github.com/lightningnetwork/lnd/blob/4ccf4fc24c750d098cf24566ef4bbc0311c7d476/lnrpc/lightning.swagger.json"
+      ]
+    },
+    "plasma-bot": {
+      "backendVersion": "1.0.0",
+      "id": "plasma-bot-dedicated-paid-fusion",
+      "nodePlasmaRpcSha256": "3a21fba98887c877ae773e3675e6582c223c60378eab6edaf58802c36e387704",
+      "nodeSourceRevision": "e89f91f68b922a65370b7ffd9cfe860045a99b29",
+      "revision": "ada5a03a458c17c18083fcc099276248e8f611fe",
+      "sdkRevision": "694ab37d62280165d102d3c9e3cfa654ab20a5a6",
+      "sources": [
+        "https://github.com/0x3639/plasma.bot/blob/ada5a03a458c17c18083fcc099276248e8f611fe/backend/package.json",
+        "https://github.com/0x3639/plasma.bot/blob/ada5a03a458c17c18083fcc099276248e8f611fe/backend/src/services/plasma.ts",
+        "https://github.com/0x3639/plasma.bot/blob/ada5a03a458c17c18083fcc099276248e8f611fe/backend/src/services/unfuse.ts",
+        "https://github.com/zenon-network/go-zenon/blob/e89f91f68b922a65370b7ffd9cfe860045a99b29/rpc/api/embedded/plasma.go"
+      ]
+    }
+  },
+  "schema": 1,
+  "snapshot": "local-offline-fixture"
+}

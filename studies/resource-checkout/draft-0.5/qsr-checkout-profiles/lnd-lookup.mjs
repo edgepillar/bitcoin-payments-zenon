@@ -1,0 +1,62 @@
+import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
+import { createSyntheticLightningObserver } from '../qsr-checkout-journal/synthetic-lightning-observer.mjs';
+
+const identity = /^fixture-lnd-([a-z0-9]{50})$/;
+const states = new Map([
+  ['OPEN', 'open'], ['ACCEPTED', 'held'], ['CANCELED', 'canceled'], ['SETTLED', 'settled'],
+]);
+
+/** Encode all 32 bytes of a synthetic payment hash as a journal fixture ID. */
+export function lndFixturePaymentId(hash) {
+  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
+    throw new TypeError('A 32-byte lowercase hexadecimal fixture hash is required');
+  }
+  return `fixture-lnd-${BigInt(`0x${hash}`).toString(36).padStart(50, '0')}`;
+}
+
+function lookupHash(paymentId) {
+  const match = identity.exec(paymentId);
+  if (match === null) return null;
+  let hash = 0n;
+  for (const digit of match[1]) hash = 36n * hash + BigInt(parseInt(digit, 36));
+  const hex = hash.toString(16);
+  return hex.length <= 64 ? hex.padStart(64, '0') : null;
+}
+
+function positiveInt64(value) {
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,15}$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+function normalizeInvoice(response, hash, paymentId) {
+  if (response == null) return null;
+  const { network, issuer, invoice } = response;
+  if (network !== fixtureProfile.network || issuer !== fixtureProfile.receiver || !invoice) return false;
+  if (invoice.r_hash !== Buffer.from(hash, 'hex').toString('base64') ||
+      (invoice.is_amp !== undefined && invoice.is_amp !== false) ||
+      (invoice.is_keysend !== undefined && invoice.is_keysend !== false)) return false;
+  const state = states.get(invoice.state);
+  const invoiceMsat = positiveInt64(invoice.value_msat);
+  if (state === undefined || invoiceMsat === null) return false;
+  const normalized = { paymentId, network, receiver: issuer, invoiceMsat, state };
+  if (state !== 'settled') return normalized;
+  const paidMsat = positiveInt64(invoice.amt_paid_msat);
+  const seconds = positiveInt64(invoice.settle_date);
+  if (paidMsat === null || seconds === null || !Number.isSafeInteger(seconds * 1_000)) return false;
+  return { ...normalized, paidMsat, settledAt: seconds * 1_000 };
+}
+
+/** Normalize LND REST-shaped fixtures into the existing journal observer. */
+export function createLndFixtureObserver({ journal, readFixtureLookup }) {
+  if (typeof readFixtureLookup !== 'function') throw new TypeError('A fixture lookup is required');
+  return createSyntheticLightningObserver({
+    journal,
+    readFixtureInvoice(paymentId) {
+      const hash = lookupHash(paymentId);
+      if (hash === null) return false;
+      const lookup = { method: 'GET', path: `/v1/invoice/${hash}` };
+      return normalizeInvoice(readFixtureLookup(lookup), hash, paymentId);
+    },
+  });
+}

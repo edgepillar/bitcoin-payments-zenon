@@ -1,0 +1,117 @@
+{
+  "base_commit": "fd3030aafeeb6c75b7e1ec802563073c2594101a",
+  "base_tree": "85764fd25b7b2988ceef22abb7fad4b26170caea",
+  "files": [
+    {
+      "bytes": 3415,
+      "path": "README.md",
+      "sha256": "d0ef4f9a534b5d38a195448580ad420d3f3d982484610d4b844c87e6841a497b"
+    },
+    {
+      "bytes": 5087,
+      "path": "studies/resource-checkout/draft-0.5/README.md",
+      "sha256": "fa77976d4a9560dd8bbc4f211a18e1f0c6477b10e8fcdb96da0a8f0329e60563"
+    },
+    {
+      "bytes": 7968,
+      "path": "studies/resource-checkout/draft-0.5/draft-0.5-discovery-appendix.md",
+      "sha256": "3bd737af3c6fde3483a6a851ba3b0b249d7513534d4e04829dc2dca128d7c530"
+    },
+    {
+      "bytes": 11297,
+      "path": "studies/resource-checkout/draft-0.5/draft-0.5-discovery-interview-guide.md",
+      "sha256": "1575b8c8384f11cb7dccd75bc3b966092a5e53161dea34714ab6d65d11c82e17"
+    },
+    {
+      "bytes": 3184,
+      "path": "studies/resource-checkout/draft-0.5/draft-0.5-discovery-offer.md",
+      "sha256": "606663da93e54344175c013f89de2cf35f73fb363f306065bce413f527b4a38b"
+    },
+    {
+      "bytes": 5906,
+      "path": "studies/resource-checkout/draft-0.5/evidence.json",
+      "sha256": "6ea1d03e34cce67f0356977a4d881e69f5fec9dbdb67a3f1a8420047e8135e22"
+    },
+    {
+      "bytes": 5541,
+      "path": "studies/resource-checkout/draft-0.5/fixtures/provider-vm.json",
+      "sha256": "089d7604b11c74898e3899fe4d9bd43eed1401f8f48ddd8f80bdf878ac1adfcf"
+    },
+    {
+      "bytes": 967,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/fixture-profiles.mjs",
+      "sha256": "083cd9293b0545b60b566853eb0d9acfdc2c6f7cd128002c343e47df07c8a846"
+    },
+    {
+      "bytes": 72674,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal.mjs",
+      "sha256": "f28e0ce80845dc0c5b45c4dcee3b7eb093a639cfbff395d74c490c49aef5cd60"
+    },
+    {
+      "bytes": 7243,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/qsr-discovery-intake.mjs",
+      "sha256": "16e284198aab33cc680e8d72a7792595785fbdae29d6e15cb12e7408d2827d6e"
+    },
+    {
+      "bytes": 7223,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/qsr-discovery-intake.test.mjs",
+      "sha256": "5b2892027336276fc1d54a7eb69f60924235e30b91ecaeeeabfdcc71401bdd39"
+    },
+    {
+      "bytes": 5442,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/qsr-exposure.mjs",
+      "sha256": "fc973f5d5ceaebb4af85bf4a784641405d29c3925a85b9b77f07d4753417776b"
+    },
+    {
+      "bytes": 2926,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/synthetic-lightning-observer.mjs",
+      "sha256": "491532d60471a2a7832fcb0b8c744159385ab95c919acb753a08e1307cf30afb"
+    },
+    {
+      "bytes": 1723,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/synthetic-task-plasma.mjs",
+      "sha256": "e320b2f81cbb4adac30d605b21de17864563efa6c47e27e8392a31b3e298e846"
+    },
+    {
+      "bytes": 11142,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/synthetic-zenon-observations.mjs",
+      "sha256": "ff5f32ab71346f14bc98cc710aa8b1b089cda30522e5fb4f54ab8c98893a7c18"
+    },
+    {
+      "bytes": 11004,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-native/checkout_dynamic_plasma_test.go",
+      "sha256": "ba72fc5c16a8155049567745ca09f1274aa173d70f9734ea7165874cd7f406e2"
+    },
+    {
+      "bytes": 15073,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-native/checkout_plasma_return_test.go",
+      "sha256": "a083dbcfa35d38e802df72c1ce6f4cf4dae5aef7f060d04973ad45092590ea95"
+    },
+    {
+      "bytes": 10524,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-native/checkout_plasma_task_test.go",
+      "sha256": "feaa0468de741c16f9c045828ed342fa3be2878bcdd8ff861ba4714420a5439b"
+    },
+    {
+      "bytes": 12632,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-native/checkout_provider_plasma_test.go",
+      "sha256": "bf6ff1edbd917187136d262dc5f2b2aa41113ba1e9273e674fb773da0ea60f01"
+    },
+    {
+      "bytes": 7630,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-native/qsr-provider-vm-replay.test.mjs",
+      "sha256": "f4b3c129fb957c04bd95205a68b5fa5529aa739f4d71bba9d5a18b109157ce29"
+    },
+    {
+      "bytes": 2863,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-lookup.mjs",
+      "sha256": "fff3f3dd87e18f166d29f0d3832ada667e0a9ef3d786a433b3fb8d715577697c"
+    },
+    {
+      "bytes": 14342,
+      "path": "studies/resource-checkout/draft-0.5/verify.py",
+      "sha256": "e2025f792d84b1dcdad0af3abdc63bd794ea232e22388bf5662b9e739e57c040"
+    }
+  ],
+  "schema": 1
+}

@@ -1,0 +1,73 @@
+import { fixtureProfile } from './journal.mjs';
+
+function recordedOutcome(order) {
+  if (order.job !== null && order.liability === null) {
+    return { status: 'job-recorded', orderId: order.orderId, job: order.job };
+  }
+  if (order.liability !== null && order.job === null) {
+    return { status: 'liability-recorded', orderId: order.orderId, reason: order.liability };
+  }
+  throw new Error('The recorded settlement requires reconciliation');
+}
+
+/**
+ * Connects an order to a trusted, synchronous reader of local invoice fixtures.
+ * The reader receives the payment ID stored with the order. The caller supplies
+ * only an order ID. Neither this module nor the fixture contract verifies
+ * evidence from a real payment provider.
+ */
+export function createSyntheticLightningObserver({ journal, readFixtureInvoice }) {
+  if (typeof journal?.readOrder !== 'function' ||
+      typeof journal?.acceptSettlement !== 'function' ||
+      typeof readFixtureInvoice !== 'function') {
+    throw new TypeError('A journal and a synchronous fixture reader are required');
+  }
+
+  return Object.freeze({
+    observeOrder(orderId) {
+      const order = journal.readOrder(orderId);
+      if (!order) return { status: 'unknown-order', orderId };
+      if (order.settledAt !== null) return recordedOutcome(order);
+
+      let invoice;
+      try {
+        invoice = readFixtureInvoice(order.paymentId);
+      } catch {
+        return { status: 'unavailable', orderId };
+      }
+      if (invoice === null || invoice === undefined) return { status: 'unobserved', orderId };
+      if (typeof invoice !== 'object' || Array.isArray(invoice)) {
+        return { status: 'invalid-observation', orderId };
+      }
+
+      const { paymentId, network, receiver, state, invoiceMsat, paidMsat, settledAt } = invoice;
+      if (paymentId !== order.paymentId || network !== fixtureProfile.network ||
+          receiver !== fixtureProfile.receiver || invoiceMsat !== order.amountMsat) {
+        return { status: 'invalid-observation', orderId };
+      }
+      switch (state) {
+        case 'open':
+        case 'held':
+        case 'canceled':
+          return { status: 'not-settled', orderId, invoiceState: state };
+        case 'unknown':
+          return { status: 'unobserved', orderId };
+        case 'settled':
+          if (paidMsat !== order.amountMsat || !Number.isSafeInteger(settledAt) ||
+              settledAt < order.createdAt) {
+            return { status: 'invalid-observation', orderId };
+          }
+          break;
+        default:
+          return { status: 'invalid-observation', orderId };
+      }
+
+      // Leave timing, identity consumption and the atomic job or liability
+      // transition to the journal. Journal and commit errors propagate.
+      const accepted = journal.acceptSettlement({
+        paymentId, network, receiver, amountMsat: paidMsat, settledAt,
+      });
+      return recordedOutcome(accepted);
+    },
+  });
+}

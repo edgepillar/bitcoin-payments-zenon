@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { pinDiscoveryOffer, summarizeDiscovery } from './qsr-discovery-intake.mjs';
+
+const offer = {
+  profileId: 'fixture-discovery-profile',
+  taskClass: 'fixture-discovery-task',
+  termsSha256: 'a'.repeat(64),
+  allocationAtoms: '10000000000',
+  priceSats: '1200',
+};
+const offerPin = pinDiscoveryOffer(offer);
+const alternatePin = pinDiscoveryOffer({ ...offer, priceSats: '1500' });
+const unmetRoutes = {
+  sponsorship: 'unavailable',
+  deviceProofOfWork: 'inadequate',
+  existingNative: 'inadequate',
+};
+const summaryFilter = { minimumCustomers: 3, minimumOperators: 2, countsMet: true };
+
+function customer(id, fields = {}) {
+  return {
+    interviewId: `fixture-customer-${id}`, priorTask: 'present', routes: unmetRoutes,
+    offerSha256: offerPin, choice: 'would-pay', fundingIntent: 'unknown', ...fields,
+  };
+}
+
+function provider(id, fields = {}) {
+  return {
+    interviewId: `fixture-provider-${id}`, operatorAlias: `fixture-operator-${id}`,
+    offerSha256: offerPin, terms: 'deliverable', availableAtoms: offer.allocationAtoms, ...fields,
+  };
+}
+
+function cohort() {
+  return {
+    version: 1, source: 'synthetic', offer,
+    customers: [
+      customer('a', { fundingIntent: 'existing-btc' }),
+      customer('b', { fundingIntent: 'fiat-conversion' }),
+      customer('c'),
+      customer('d', { routes: { ...unmetRoutes, sponsorship: 'adequate' } }),
+      customer('e', { routes: { ...unmetRoutes, deviceProofOfWork: 'unknown' } }),
+      customer('f', { offerSha256: alternatePin }),
+      customer('g', { priorTask: 'absent' }),
+      customer('h', { choice: 'declined' }),
+      customer('i', { fundingIntent: 'incentive' }),
+      customer('j', { routes: { ...unmetRoutes, existingNative: 'adequate' } }),
+    ],
+    providers: [provider('a'), provider('b', { operatorAlias: 'fixture-operator-a' }), provider('c')],
+  };
+}
+
+test('discovery intake counts unmet needs at one price and preserves alternatives and funding intent', (t) => {
+  const report = summarizeDiscovery(cohort());
+  assert.deepEqual(report, {
+    source: 'synthetic',
+    customers: {
+      interviews: 10, priorTask: 9, adequateExistingRoute: 2, adequateFreeRoute: 1, unresolvedExistingRoutes: 1,
+      exactOfferShown: 9, otherOfferShown: 1, declinedExactOffer: 1, affirmativeExactOffer: 8,
+      unresolvedAlternativesAmongAffirmative: 1, subsidizedUnmetIntent: 1, unmetNeedAtExactPrice: 3,
+      unmetNeedFundingIntent: { 'existing-btc': 1, 'fiat-conversion': 1, unknown: 1 },
+    },
+    providers: {
+      interviews: 3, exactOfferResponses: 3, supportedProposals: 3, independenceUnresolved: 0,
+      reportedIndependentOperatorsAtExactTerms: 2,
+    },
+    proposedDiscoveryFilter: summaryFilter,
+  });
+  t.diagnostic(`Discovery intake evidence ${JSON.stringify(report)}`);
+});
+
+test('discovery intake requires two distinct reported operators with enough stock at the exact terms', () => {
+  const input = cohort();
+  for (const [changes, supportedProposals, independenceUnresolved] of [
+    [{ availableAtoms: '9999999999' }, 2, 0],
+    [{ availableAtoms: null, terms: 'unknown' }, 2, 0],
+    [{ operatorAlias: null }, 3, 1],
+    [{ offerSha256: alternatePin }, 2, 0],
+  ]) {
+    input.providers[2] = provider('c', changes);
+    const { customers, providers, proposedDiscoveryFilter } = summarizeDiscovery(input);
+    assert.equal(customers.unmetNeedAtExactPrice, 3);
+    assert.equal(providers.supportedProposals, supportedProposals);
+    assert.equal(providers.independenceUnresolved, independenceUnresolved);
+    assert.equal(providers.reportedIndependentOperatorsAtExactTerms, 1);
+    assert.deepEqual(proposedDiscoveryFilter, { ...summaryFilter, countsMet: false });
+  }
+});
+
+test('discovery intake binds offer exposure and refuses repeated aliases or excess interviews', () => {
+  assert.equal(pinDiscoveryOffer(Object.fromEntries(Object.entries(offer).reverse())), offerPin);
+  assert.notEqual(alternatePin, offerPin);
+  assert.notEqual(pinDiscoveryOffer({ ...offer, termsSha256: 'b'.repeat(64) }), offerPin);
+  assert.notEqual(pinDiscoveryOffer({ ...offer, allocationAtoms: '10000000001' }), offerPin);
+
+  const input = cohort();
+  const changed = summarizeDiscovery({ ...input, offer: { ...offer, priceSats: '1700' } });
+  assert.equal(changed.customers.otherOfferShown, 10);
+  assert.equal(changed.customers.unmetNeedAtExactPrice, 0);
+  assert.equal(changed.providers.exactOfferResponses, 0);
+  assert.equal(changed.proposedDiscoveryFilter.countsMet, false);
+
+  const unshown = customer('unshown', {
+    priorTask: 'unknown', routes: { sponsorship: 'unknown', deviceProofOfWork: 'unknown', existingNative: 'unknown' },
+    offerSha256: null, choice: 'not-shown',
+  });
+  const absent = summarizeDiscovery({ ...input, customers: [unshown], providers: [] });
+  assert.equal(absent.customers.interviews, 1);
+  assert.equal(absent.customers.exactOfferShown, 0);
+  assert.equal(absent.proposedDiscoveryFilter.countsMet, false);
+  assert.throws(() => summarizeDiscovery({ ...input, customers: [{ ...unshown, choice: 'would-pay' }] }), /choice disagree/);
+  assert.throws(() => summarizeDiscovery({ ...input, customers: [unshown, unshown] }), /repeated interview alias/);
+  assert.throws(() => summarizeDiscovery({ ...input, providers: [input.providers[0], input.providers[0]] }), /repeated interview alias/);
+  assert.throws(() => summarizeDiscovery({ ...input, customers: [...input.customers, unshown] }), /interview limits/);
+  assert.throws(() => summarizeDiscovery({ ...input, providers: [...input.providers, provider('d')] }), /interview limits/);
+});
+
+test('discovery intake CLI emits aggregates without exposing aliases or raw input', () => {
+  const script = fileURLToPath(new URL('./qsr-discovery-intake.mjs', import.meta.url));
+  function invoke(input, ...args) {
+    const result = spawnSync(process.execPath, [script, ...args], { input, encoding: 'utf8', timeout: 5_000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    return result;
+  }
+  const pin = invoke(JSON.stringify(offer), '--pin-offer');
+  assert.equal(pin.status, 0);
+  assert.equal(pin.stderr, '');
+  assert.deepEqual(JSON.parse(pin.stdout), { offerSha256: offerPin });
+
+  const input = cohort();
+  const report = invoke(JSON.stringify({ ...input, source: 'interview-recorded' }));
+  assert.equal(report.status, 0);
+  assert.equal(report.stderr, '');
+  assert.deepEqual(JSON.parse(report.stdout), summarizeDiscovery({ ...input, source: 'interview-recorded' }));
+  assert.ok(!report.stdout.includes('fixture-') && !report.stdout.includes(offerPin));
+
+  const marker = 'fixture-private-interview-detail';
+  const raw = { ...input.customers[0], rawNote: marker };
+  const unexpectedField = invoke(JSON.stringify({ ...input, customers: [raw] }));
+  const malformedInput = invoke(`{${marker}`);
+  for (const result of [unexpectedField, malformedInput]) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^Discovery intake refused\./);
+    assert.ok(!result.stderr.includes(marker));
+  }
+});
