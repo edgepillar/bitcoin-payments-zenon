@@ -1,6 +1,6 @@
 {
   "author_alias": "edgepillar",
-  "draft_revision": "0.5",
+  "draft_revision": "0.5.1",
   "files": [
     {
       "bytes": 33,
@@ -13,9 +13,9 @@
       "sha256": "edd198430c6909ee75346625090f4e0b653b5e9a0a651cb55fc114b2c32f774c"
     },
     {
-      "bytes": 3975,
+      "bytes": 4553,
       "path": "CHANGELOG.md",
-      "sha256": "6c269e8ff402c365952c713af084f5bc482bf2aeca1e0301760336a7dada1b96"
+      "sha256": "53568f299d44fe0c765b2ce970f28b9a63b90e03dd7f6e798a664fadfa52253e"
     },
     {
       "bytes": 1333,
@@ -28,9 +28,9 @@
       "sha256": "52b640ed1e650baa9ca744f483a3c39de51b01958f7d9f9123d8eb577f2aa4ca"
     },
     {
-      "bytes": 6378,
+      "bytes": 6961,
       "path": "README.md",
-      "sha256": "0b3492c828c3a5c927bd5ded3321cb154c076a0e13415cf0f4d438c969a1fec1"
+      "sha256": "5b9b960a5890ba4e59b78676293ed911109cf0b48175bd8276e8af7c48e4ed21"
     },
     {
       "bytes": 15776,
@@ -58,9 +58,9 @@
       "sha256": "410be2e28abb09ec4d1cf3c29aa93e7cf9e61d782a792e96989adbb5691a732d"
     },
     {
-      "bytes": 6140,
+      "bytes": 10281,
       "path": "docs/interop-research-boundaries.md",
-      "sha256": "4c558830b70780c93781e0d65d8588656b518dfacdc7a69e66437a18875929ae"
+      "sha256": "ceb5b8f619e7540a1cf3bb52b3ffa348b126449205582482d12946474928b054"
     },
     {
       "bytes": 12714,

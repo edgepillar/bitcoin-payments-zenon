@@ -24,7 +24,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - name: Verify the Draft 0.5 manifest
+      - name: Verify both study manifests
         run: python3 -B "$STUDY_DIRECTORY/verify.py"
 
       - name: Set up Node.js 22

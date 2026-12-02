@@ -60,7 +60,7 @@ The [machine-readable evidence](evidence.json) identifies the earlier recorded c
 
 ## Verify the snapshot
 
-From the repository root, run the included [Python verifier](verify.py). It checks file sizes, SHA-256 hashes, the fixed offer, CI suite membership and consistency between the recorded Go and SQLite inputs, including the shared input of the earlier recovery runs. The fixture checks cover the three signed Plasma charges, the one-unit-short refusals and the QSR inventory hold. The runtime reproduction commands are in the preceding section.
+From the repository root, run the included [Python verifier](verify.py). It checks file sizes and SHA-256 hashes against the core study and fixture manifests. It also checks the fixed offer, CI suite membership, and consistency between the recorded Go and SQLite inputs, including the shared input of the earlier recovery runs. The fixture checks cover the three signed Plasma charges, the one-unit-short refusals and the QSR inventory hold. The runtime reproduction commands are in the preceding section.
 
 ```sh
 python3 -B studies/resource-checkout/draft-0.5/verify.py
