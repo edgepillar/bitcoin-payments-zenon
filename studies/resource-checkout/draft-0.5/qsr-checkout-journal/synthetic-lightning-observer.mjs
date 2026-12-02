@@ -1,4 +1,4 @@
-import { fixtureProfile } from './journal.mjs';
+import { fixtureProfile, SettlementTimeError } from './journal.mjs';
 
 function recordedOutcome(order) {
   if (order.job !== null && order.liability === null) {
@@ -16,7 +16,7 @@ function recordedOutcome(order) {
  * only an order ID. Neither this module nor the fixture contract verifies
  * evidence from a real payment provider.
  */
-export function createSyntheticLightningObserver({ journal, readFixtureInvoice }) {
+export function createSyntheticLightningObserver({ journal, readFixtureInvoice, lndSecondPrecision = false }) {
   if (typeof journal?.readOrder !== 'function' ||
       typeof journal?.acceptSettlement !== 'function' ||
       typeof readFixtureInvoice !== 'function') {
@@ -53,7 +53,7 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice }
         case 'unknown':
           return { status: 'unobserved', orderId };
         case 'settled':
-          if (paidMsat !== order.amountMsat || !Number.isSafeInteger(settledAt) ||
+          if (!Number.isSafeInteger(paidMsat) || paidMsat < order.amountMsat || !Number.isSafeInteger(settledAt) ||
               settledAt < order.createdAt) {
             return { status: 'invalid-observation', orderId };
           }
@@ -64,10 +64,15 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice }
 
       // Leave timing, identity consumption and the atomic job or liability
       // transition to the journal. Journal and commit errors propagate.
-      const accepted = journal.acceptSettlement({
-        paymentId, network, receiver, amountMsat: paidMsat, settledAt,
-      });
-      return recordedOutcome(accepted);
+      try {
+        const accepted = journal.acceptSettlement({
+          paymentId, network, receiver, amountMsat: paidMsat, settledAt,
+        }, { lndSecondPrecision });
+        return recordedOutcome(accepted);
+      } catch (error) {
+        if (error instanceof SettlementTimeError) return { status: 'invalid-observation', orderId };
+        throw error;
+      }
     },
   });
 }

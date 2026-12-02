@@ -1,4 +1,4 @@
-# Draft 0.5 discovery and offline evidence
+# Draft 0.5.1 discovery and offline evidence
 
 Independent research by **edgepillar**. Lightning settles the BTC invoice. The service is one provider-owned QSR fusion that supplies Plasma capacity for the buyer's wallet to publish the already-intended receive. The buyer signs with their own wallet. The proposed benefit is avoiding a separate QSR acquisition when the buyer's existing routes cannot complete that receive within its deadline. The operator controls delivery, cancellation and compensation. The 12-QSR, 500-sat card fixes terms for discovery interviews.
 
@@ -8,10 +8,16 @@ Start with the [fixed 12-QSR, 500-sat offer](draft-0.5-discovery-offer.md), [int
 
 | Step | Requirement |
 | --- | --- |
-| Quote and payment | Reserve the exact lot in an atomic payable quote. Bind a terminal settlement to the original invoice hash, issuer, network and exact amount. A first valid observation at or after quote expiry follows the original payment liability path. |
+| Quote and payment | Reserve the exact lot in an atomic payable quote. Check invoice hash, issuer, network and quoted invoice value. Reject underpayment. Record overpayment as a liability for the full observed amount without authorizing delivery, including when first observed at or after expiry. An exact payment first observed at or after expiry becomes a quote-expiry liability. |
 | Fuse and delivery | Check the provider's own execution capacity and account frontier. Store the original publication identity and signed payload before sending. Delivery requires the successful contract result and matching owner entry, beneficiary, amount and cancellation floor. |
 | CancelFuse and recovery | Keep the commitment through cancellation eligibility and the linked refund and receive. Release inventory only with verified spendability and a matching authorized account frontier. Hold the original intent through ambiguous results. |
-| Compensation | Bind each eligible refund to the original payment liability, approved claimant and one payout destination. Keep uncertainty outstanding until the original payout is observed. |
+| Compensation | Bind each eligible refund to the original payment liability, approved claimant and one payout destination. Keep uncertainty outstanding until the original payout is observed. Record a delivery-timeout liability after the deadline only while the job is still ready and has no Fuse authority. |
+
+For new settlements the journal keeps the payment timestamp, local observation timestamp and observed amount. The LND adapter supports a one-second forward skew and resolves the invoice creation second against the recorded creation time. Quote expiry uses the first valid local observation. The delivery deadline is the earlier of two minutes after that observation and the caller-supplied task deadline when present. The fixed receive offer requires the caller to supply the ten-minute task deadline. An unresolved Fuse retains its original identity and committed inventory for reconciliation.
+
+`maxFusionPrice` defaults to `null`. A configured safe integer of at least 1,000 requires current priced evidence for new quotes and new Fuse intents. An unavailable price holds admission. Provider budget and frontier checks still apply to recovery above that ceiling. Replaying a committed Fuse retains its original identity and publication checks.
+
+`snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Reopening upgrades v12 to v14 and v13 to v15 while retaining the original policy and records. Earlier ordinary versions migrate through the existing additions to v14. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
 
 ## Reproduce the two fixtures
 
@@ -35,17 +41,26 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Check | Scope |
 | --- | --- |
 | Discovery intake | Four cases, including the CLI stderr check, run with Node 22's SQLite module disabled. |
+| Exposure | Five cases with SQLite disabled cover verified duration, unresolved lower bounds, journal release, invalid traces and CLI refusal. |
 | LND timing | Two cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen and first observation at expiry. |
+| Lightning checkout accounting | Eight cases cover invoice constraints, overpayment, expiry, timeout, unresolved work, clock skew, compensation identities and historical SQLite upgrade. |
+| Zenon Plasma controls | Four cases cover price ceilings and recovery, priced task checks, buyer receive and reconciliation, and provider schema upgrade. |
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) runs the manifest check and the seven Node cases on pushes and pull requests. It pins Node.js 22.23.5, prepares empty scratch files for the SQLite cases and checks for unexpected runtime warnings. The discovery tests run without a warning filter. Only the SQLite test command filters the experimental-warning type used by Node 22's built-in SQLite.
+The [verification workflow](../../../.github/workflows/verify.yml) runs the manifest check, the original offer-pin smoke check and all 24 Node cases on pushes and pull requests. It pins Node.js 22.23.5, prepares empty scratch files for the SQLite cases and checks for unexpected runtime warnings. Only the SQLite test command filters the experimental-warning type used by Node 22's built-in SQLite.
+
+| Component | Coverage boundary |
+| --- | --- |
+| [Lightning checkout corpus](qsr-checkout-profiles/lnd-checkout-core.test.mjs) | Service-neutral settlement, timeout, compensation and replay scenarios for a future L402 service. It currently exercises the shared fixture journal without Zenon observers or a native VM. |
+| [Zenon Plasma controls](qsr-checkout-journal/zenon-plasma-controls.test.mjs) | Synthetic pricing, Fuse authority, reclaim and buyer receive facts. The linked SQLite test separately replays the historical Go transcript. |
+| [Agent discovery card](draft-0.5-discovery-offer-agent.md) | Separate multi-operation cohort. The card describes a proposed L402 flow and supplies no transport, agent execution or demand evidence. |
 
 The [machine-readable evidence](evidence.json) identifies the earlier recorded campaign, profile and recovery runs separately. Their original suites and dependency pins belong to the recorded execution scope. The included replay uses the normalized transcript with the current packaged source. Runtime deployment, customer demand, elapsed provider recovery and operator acceptance are separate study gates.
 
 ## Verify the snapshot
 
-From the repository root, run the included [Python verifier](verify.py). It checks file sizes, SHA-256 hashes, the fixed offer and consistency between the recorded Go and SQLite inputs, including the shared input of the earlier recovery runs. The fixture checks cover the three signed Plasma charges, the one-unit-short refusals and the QSR inventory hold. The runtime reproduction commands are in the preceding section.
+From the repository root, run the included [Python verifier](verify.py). It checks file sizes, SHA-256 hashes, the fixed offer, CI suite membership and consistency between the recorded Go and SQLite inputs, including the shared input of the earlier recovery runs. The fixture checks cover the three signed Plasma charges, the one-unit-short refusals and the QSR inventory hold. The runtime reproduction commands are in the preceding section.
 
 ```sh
 python3 -B studies/resource-checkout/draft-0.5/verify.py

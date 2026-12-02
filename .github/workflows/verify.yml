@@ -1,4 +1,4 @@
-name: Verify Draft 0.5 fixtures
+name: Verify Draft 0.5.1 fixtures
 
 'on':
   push:
@@ -33,21 +33,37 @@ jobs:
           node-version: '22.23.5'
           package-manager-cache: false
 
-      - name: Test discovery intake without SQLite
+      - name: Test discovery intake and exposure without SQLite
         run: |
+          set -o pipefail
           node --no-experimental-sqlite --test --test-reporter=tap \
-            "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.test.mjs" 2>&1 |
+            "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.test.mjs" \
+            "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-exposure.test.mjs" 2>&1 |
             awk '{print} /\(node:[0-9]+\).*Warning:/ {warned = 1} END {exit warned ? 1 : 0}'
 
-      - name: Test LND timing and linked SQLite replay
+      - name: Check the pinned receive offer
         run: |
+          set -o pipefail
+          actual="$(node --no-experimental-sqlite "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.mjs" --pin-offer 2>&1 <<'JSON'
+          {"allocationAtoms":"1200000000","priceSats":"500","profileId":"fixture-e89-dynamic-plasma","taskClass":"fixture-original-znn-receive","termsSha256":"606663da93e54344175c013f89de2cf35f73fb363f306065bce413f527b4a38b"}
+          JSON
+          )"
+          printf '%s\n' "$actual" | python3 -c 'import json, sys; report = json.load(sys.stdin); assert report["offerSha256"] == "d160e8f91e4018839ff5a33b451b1df0f1ec269429039eb5dda508db5c616b81"'
+
+      - name: Test Lightning accounting and Zenon SQLite controls
+        run: |
+          set -o pipefail
           scratch="$(mktemp -d "$RUNNER_TEMP/draft-05-replay.XXXXXX")"
           cp -- "$STUDY_DIRECTORY/fixtures/provider-vm.json" "$scratch/provider-vm.json"
-          for file in lnd-same-second lnd-same-second-expiry provider-vm-replay; do
+          for file in lnd-same-second lnd-same-second-expiry provider-vm-replay \
+            lnd-core-{invoice,overpaid,late,timeout,unresolved,skew,payout,upgrade} \
+            zenon-controls-{ceiling,task-price,buyer,upgrade}; do
             : > "$scratch/$file.sqlite"
             : > "$scratch/$file.sqlite-journal"
           done
           SPV_TASK_SCRATCH="$scratch" node --disable-warning=ExperimentalWarning --test --test-reporter=tap \
             "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-lookup.test.mjs" \
-            "$STUDY_DIRECTORY/qsr-checkout-native/qsr-provider-vm-replay.test.mjs" 2>&1 |
+            "$STUDY_DIRECTORY/qsr-checkout-native/qsr-provider-vm-replay.test.mjs" \
+            "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-checkout-core.test.mjs" \
+            "$STUDY_DIRECTORY/qsr-checkout-journal/zenon-plasma-controls.test.mjs" 2>&1 |
             awk '{print} /\(node:[0-9]+\).*Warning:/ {warned = 1} END {exit warned ? 1 : 0}'

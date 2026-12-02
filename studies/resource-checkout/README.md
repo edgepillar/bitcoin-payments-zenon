@@ -1,10 +1,12 @@
 # Bitcoin checkout for Zenon resource services
 
-**Draft 0.5 research and synthetic qualification.**
+**Draft 0.5.1 research and synthetic qualification.**
 
 Draft 0.4 adds a technical supplement to the unchanged Draft 0.3 core proposal: a [compatibility matrix](docs/compatibility-matrix.md), [optional interoperability boundaries](docs/interop-research-boundaries.md) and a [supplement review](evidence/technical-supplement-review.md). These additions do not expand the first product's dependency set.
 
 Draft 0.5 adds a fixed receive offer, a bounded interview protocol, synthetic Go and SQLite evidence, and a Node 22 verification workflow. The proposed operator and commercial gates remain open. [Draft 0.5 package](draft-0.5/README.md)
+
+Draft 0.5.1 hardens offline checkout accounting and adds a separate exploratory offer for an automated two-operation workload. [Changelog](CHANGELOG.md)
 
 This study asks whether a customer who already needs Zenon resources would pay BTC over Lightning for a provider to supply plasma to a chosen beneficiary address. The provider uses its own QSR inventory. The customer need not acquire QSR for that resource service, although the underlying task may still require a Zenon wallet and other assets.
 
@@ -32,6 +34,10 @@ The proposed starting point is an optional BTC checkout around an existing resou
 ## Current decision
 
 Proceed with demand discovery capped at two weeks and three person-days. Any implementation must first resolve demand, source overlap and the proposed operator boundary. This is a small crypto-native testbed, not a demonstrated adoption moonshot or a funding-ready integration. Real value operation, production readiness and increased adoption claims require separate acceptance evidence.
+
+## Discovery outreach status
+
+2 December 2026. The public receive interview invitation closed on 29 November 2026 without participant responses. Recruitment is paused. The study has no recorded interview evidence. The two fixed cards are available for use if interviews resume. [Invitation #4](https://github.com/edgepillar/bitcoin-payments-zenon/issues/4), [interview guide](draft-0.5/draft-0.5-discovery-interview-guide.md)
 
 The proposed experiment distinguishes three questions:
 

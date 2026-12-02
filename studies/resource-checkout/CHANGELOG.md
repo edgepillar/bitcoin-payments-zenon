@@ -1,5 +1,12 @@
 # Changelog
 
+## Draft 0.5.1 offline checkout hardening
+
+- Journal the full amount of terminal overpayments, route unstarted delivery timeouts to compensation and retain stock when Fuse authority is unresolved.
+- Bound LND forward clock skew at one second and apply an optional Dynamic Plasma price ceiling to new quote and Fuse admission.
+- Preserve prior offline evidence, add packaged accounting and exposure controls, and verify the original offer pin.
+- Prepare a separate agent capacity card, update the Moonshot source pin and record three unexecuted interoperability research gates.
+
 ## Draft 0.5 discovery and fixture qualification
 
 - Add the fixed 12-QSR, 500-sat receive card and bounded discovery protocol.

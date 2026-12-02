@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the files and recorded relationships in the Draft 0.5 snapshot."""
+"""Verify the files and recorded relationships in the Draft 0.5 fixture package."""
 
 import argparse
 import hashlib
@@ -214,6 +214,16 @@ def verify_fixture(manifest, data):
         "Unexpected evidence snapshot",
     )
     go_vm, replay = (evidence[key] for key in ("go_vm", "linked_sqlite"))
+    suites = evidence["packaged_checks"]["ci_suites"]
+    suite_files = set()
+    require(isinstance(suites, dict) and suites, "Expected packaged CI suites")
+    for suite in suites.values():
+        name = suite["file"]
+        require(isinstance(name, str) and name.endswith(".test.mjs")
+                and str(STUDY / name) in data and name not in suite_files
+                and type(suite["cases"]) is int and suite["cases"] > 0,
+                "CI suite must name a unique manifest test file and a positive case count")
+        suite_files.add(name)
     fixture_bytes = canonical_json(fixture)
     require(
         sha256(fixture_bytes) == go_vm["canonical_fixture_sha256"]

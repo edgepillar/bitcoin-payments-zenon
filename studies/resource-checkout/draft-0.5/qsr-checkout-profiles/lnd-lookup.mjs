@@ -43,7 +43,8 @@ function normalizeInvoice(response, hash, paymentId, createdAt) {
   if (state !== 'settled') return normalized;
   const paidMsat = positiveInt64(invoice.amt_paid_msat);
   const seconds = positiveInt64(invoice.settle_date);
-  if (paidMsat === null || seconds === null || !Number.isSafeInteger(seconds * 1_000)) return false;
+  if (paidMsat === null || paidMsat < invoiceMsat || seconds === null ||
+      !Number.isSafeInteger(seconds * 1_000)) return false;
   const secondStart = seconds * 1_000;
   // The invoice's creation time bounds settlement within its first reported second.
   const sameSecond = secondStart < createdAt && createdAt - secondStart < 1_000;
@@ -55,6 +56,7 @@ export function createLndFixtureObserver({ journal, readFixtureLookup }) {
   if (typeof readFixtureLookup !== 'function') throw new TypeError('A fixture lookup is required');
   return createSyntheticLightningObserver({
     journal,
+    lndSecondPrecision: true,
     readFixtureInvoice(paymentId, createdAt) {
       const hash = lookupHash(paymentId);
       if (hash === null) return false;
