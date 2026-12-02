@@ -8,9 +8,9 @@
       "sha256": "2edea0f1b7da911730d9e45076cbc61d17e3d77ae06105b41cd152527a39f3fc"
     },
     {
-      "bytes": 9581,
+      "bytes": 9724,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "1c30c9bfe7d55b1ed7ec936bd720c0fbd110eef073d54275916ee712fb343569"
+      "sha256": "26da775751dd905e0f63e71087c250a3fcbdcd29899ced6217dc2b9ebcc60bf4"
     },
     {
       "bytes": 15046,
@@ -48,9 +48,9 @@
       "sha256": "083cd9293b0545b60b566853eb0d9acfdc2c6f7cd128002c343e47df07c8a846"
     },
     {
-      "bytes": 77970,
+      "bytes": 78044,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal.mjs",
-      "sha256": "55f5fd2589addbb2723d0bf5d29cdf2183ff4d2b0b106392cceb3a032273bfb7"
+      "sha256": "cd05f69b8af7cdce833e5386cb7246f47434cf10500a01b7b100b80c94491d35"
     },
     {
       "bytes": 7243,
@@ -88,9 +88,9 @@
       "sha256": "ff5f32ab71346f14bc98cc710aa8b1b089cda30522e5fb4f54ab8c98893a7c18"
     },
     {
-      "bytes": 16104,
+      "bytes": 16558,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/zenon-plasma-controls.test.mjs",
-      "sha256": "701a024a692d34d07766996c7464221ba9cccf5e1a63eb6b4f91a2604d3e4c0c"
+      "sha256": "d446c10b738ad930855090ef9c0862ccce938ca2fe924ad9d1e4bb5d1d697bad"
     },
     {
       "bytes": 11004,

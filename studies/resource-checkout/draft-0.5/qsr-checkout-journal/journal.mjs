@@ -1028,7 +1028,7 @@ class Journal {
       if (!this.#policy.requireProviderPlasma) return true;
       if (preparation.providerPlasma !== null) return false;
       const terms = this.#providerOperationPlasma(tables, observation);
-      if (!terms) return false;
+      if (!terms || (tables === fusePublication && !this.#fusionPriceAllowed(terms.price))) return false;
       this.#db.prepare('INSERT INTO provider_plasma_signing VALUES (?, ?, ?)').run(orderId, tables.operation, terms.price);
       return true;
     });

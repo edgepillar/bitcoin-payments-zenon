@@ -68,6 +68,14 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
   const fuseId = 'fixture-original-fuse';
   const start = (orderId, id) => f.journal.beginFulfillment(orderId, id, { accountFrontier: view, requiresPreparedPayload: true });
   assert.equal(start(first.orderId, fuseId).executionAuthorized, true);
+  view = pricedAnchor(11, 1_500, 'fixture-frontier', 5);
+  assert.equal(f.journal.checkFuseSigningFrontier(first.orderId, view), false);
+  assert.equal(f.journal.readFusePreparation(first.orderId).providerPlasma, null);
+  f.reopen();
+  assert.deepEqual(start(first.orderId, 'fixture-replacement-fuse'), {
+    orderId: first.orderId, fuseId, executionAuthorized: false, status: 'unresolved',
+  });
+  view = pricedAnchor(12, 1_100, 'fixture-frontier', 5);
   const terms = { orderId: first.orderId, fuseId, chainId, owner, allocationUnits: 12 };
   const fusion = authorize(f.journal, 'Fuse', first.orderId, { ...terms, beneficiary: first.beneficiary }, view);
   const eligibleHeight = 3_611;
