@@ -32,9 +32,9 @@ From the root of that checkout, set CHECKOUT_VERIFY to the absolute path of the 
       -ldflags='-s -w' -timeout=120s -run '^TestCheckoutProviderNativePlasma$' ./vm/embedded/checkoutfixture \
       | python3 -B "$CHECKOUT_VERIFY" --check-go-output
 
-The linked replay uses the supplied [normalized Go transcript](fixtures/provider-vm.json), a 5-sat fixture invoice and a simulated publisher. The recorded Node v26.5.0 capture used its original dependency pins. Use Node.js 22.23.5 to run the current packaged replay. In an owned writable directory, supply provider-vm.json and the two empty regular files provider-vm-replay.sqlite and provider-vm-replay.sqlite-journal. Run from the supplement directory with network access denied. The command filters Node 22's SQLite ExperimentalWarning class for the SQLite test only.
+The linked replay uses the supplied [normalized Go transcript](fixtures/provider-vm.json), a 5-sat fixture invoice and a simulated publisher. The recorded Node v26.5.0 capture used its original dependency pins. Use Node.js 22.23.5 to run the current packaged replay. In an owned writable directory, supply provider-vm.json and the two empty regular files provider-vm-replay.sqlite and provider-vm-replay.sqlite-journal. Run from the supplement directory with network access denied. Node 22 emits an experimental notice for the built-in SQLite module.
 
-    SPV_TASK_SCRATCH="$CHECKOUT_REPLAY_DIRECTORY" node --disable-warning=ExperimentalWarning --test --test-reporter=tap qsr-checkout-native/qsr-provider-vm-replay.test.mjs
+    SPV_TASK_SCRATCH="$CHECKOUT_REPLAY_DIRECTORY" node --test --test-reporter=tap qsr-checkout-native/qsr-provider-vm-replay.test.mjs
 
 ## Packaged test coverage
 
@@ -48,7 +48,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) runs the manifest check, the original offer-pin smoke check and all 24 Node cases on pushes and pull requests. It pins Node.js 22.23.5, prepares empty scratch files for the SQLite cases and checks for unexpected runtime warnings. Only the SQLite test command filters the experimental-warning type used by Node 22's built-in SQLite.
+The [verification workflow](../../../.github/workflows/verify.yml) checks the manifest and both discovery offer pins, and runs all 24 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

@@ -39,16 +39,32 @@ jobs:
           node --no-experimental-sqlite --test --test-reporter=tap \
             "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-exposure.test.mjs" 2>&1 |
-            awk '{print} /\(node:[0-9]+\).*Warning:/ {warned = 1} END {exit warned ? 1 : 0}'
+            awk '{print} /^(# )?\(node:[0-9]+\) / {warned = 1} END {exit warned ? 1 : 0}'
 
-      - name: Check the pinned receive offer
+      - name: Check both pinned discovery offers
         run: |
           set -o pipefail
-          actual="$(node --no-experimental-sqlite "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.mjs" --pin-offer 2>&1 <<'JSON'
-          {"allocationAtoms":"1200000000","priceSats":"500","profileId":"fixture-e89-dynamic-plasma","taskClass":"fixture-original-znn-receive","termsSha256":"606663da93e54344175c013f89de2cf35f73fb363f306065bce413f527b4a38b"}
-          JSON
-          )"
-          printf '%s\n' "$actual" | python3 -c 'import json, sys; report = json.load(sys.stdin); assert report["offerSha256"] == "d160e8f91e4018839ff5a33b451b1df0f1ec269429039eb5dda508db5c616b81"'
+          check_offer() {
+            local terms actual
+            terms="$(sha256sum "$STUDY_DIRECTORY/$1")"
+            actual="$(
+              printf '{"allocationAtoms":"%s","priceSats":"%s","profileId":"%s","taskClass":"%s","termsSha256":"%s"}\n' \
+                "$2" "$3" "$4" "$5" "${terms%% *}" |
+                node --no-experimental-sqlite "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.mjs" --pin-offer 2>&1
+            )"
+            printf '%s\n' "$actual" | node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              if (JSON.parse(readFileSync(0, "utf8")).offerSha256 !== process.argv[1]) {
+                throw new Error("Offer pin mismatch");
+              }
+            ' "$6"
+          }
+          check_offer draft-0.5-discovery-offer.md 1200000000 500 \
+            fixture-e89-dynamic-plasma fixture-original-znn-receive \
+            d160e8f91e4018839ff5a33b451b1df0f1ec269429039eb5dda508db5c616b81
+          check_offer draft-0.5-discovery-offer-agent.md 2400000000 1000 \
+            fixture-dynamic-plasma-agent-a1 fixture-two-automated-zenon-operations \
+            66536ef627cb5cd2f06e474282d83de8e071cc45703ebdd7e06b4bb519513c72
 
       - name: Test Lightning accounting and Zenon SQLite controls
         run: |
@@ -61,9 +77,14 @@ jobs:
             : > "$scratch/$file.sqlite"
             : > "$scratch/$file.sqlite-journal"
           done
-          SPV_TASK_SCRATCH="$scratch" node --disable-warning=ExperimentalWarning --test --test-reporter=tap \
+          SPV_TASK_SCRATCH="$scratch" node --test --test-reporter=tap \
             "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-lookup.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-native/qsr-provider-vm-replay.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-checkout-core.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/zenon-plasma-controls.test.mjs" 2>&1 |
-            awk '{print} /\(node:[0-9]+\).*Warning:/ {warned = 1} END {exit warned ? 1 : 0}'
+            awk '
+              /^(# )?\(node:[0-9]+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time$/ {next}
+              {print}
+              /^(# )?\(node:[0-9]+\) / {warned = 1}
+              END {exit warned ? 1 : 0}
+            '
