@@ -11,8 +11,11 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-const schemaVersion = 12;
-const providerPlasmaSchemaVersion = 13;
+const schemaVersion = 14;
+const providerPlasmaSchemaVersion = 15;
+const deliveryWindowMs = 120_000;
+const lndForwardSkewMs = 1_000;
+export class SettlementTimeError extends Error {}
 const providerPriceScale = 1_000n;
 const fixturePayloadLimit = 4096;
 const minimumHeightColumn = 'min_eligible_height INTEGER CHECK (min_eligible_height > 0)';
@@ -32,6 +35,16 @@ const compensationSchema = (table, liability) => `
     receipt_id TEXT UNIQUE CHECK (receipt_id IS NULL OR receipt_id <> payout_id)
   ) STRICT;
 `;
+
+const liabilitySchema = `
+  CREATE TABLE liabilities (
+    order_id TEXT PRIMARY KEY REFERENCES settlements (order_id),
+    reason TEXT NOT NULL CHECK (reason IN ('quote-expired', 'overpaid', 'delivery-timeout'))
+  ) STRICT;
+`;
+const taskDeadlineColumn = 'task_deadline_at INTEGER CHECK (task_deadline_at > created_at)';
+const paidAmountColumn = 'paid_msat INTEGER CHECK (paid_msat > 0)';
+const observedAtColumn = 'observed_at INTEGER CHECK (observed_at >= 0)';
 
 const shortfallSchema = `
   CREATE TABLE delivery_shortfalls (
@@ -143,6 +156,7 @@ const schema = `
     expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
     inventory TEXT NOT NULL CHECK (inventory IN ('reserved', 'released', 'committed', 'recovered')),
     ${minimumHeightColumn},
+    ${taskDeadlineColumn},
     UNIQUE (id, payment_id)
   ) STRICT;
 
@@ -150,6 +164,8 @@ const schema = `
     payment_id TEXT PRIMARY KEY,
     order_id TEXT NOT NULL UNIQUE,
     settled_at INTEGER NOT NULL,
+    ${paidAmountColumn},
+    ${observedAtColumn},
     FOREIGN KEY (order_id, payment_id) REFERENCES orders (id, payment_id)
   ) STRICT;
 
@@ -165,10 +181,7 @@ const schema = `
     )
   ) STRICT;
 
-  CREATE TABLE liabilities (
-    order_id TEXT PRIMARY KEY REFERENCES settlements (order_id),
-    reason TEXT NOT NULL CHECK (reason = 'quote-expired')
-  ) STRICT;
+  ${liabilitySchema}
 
   CREATE TABLE returns (
     order_id TEXT PRIMARY KEY REFERENCES jobs (order_id),
@@ -218,15 +231,19 @@ const buyerReceiveOrderTable = 'LEFT JOIN buyer_receive_tasks bt ON bt.order_id 
 const buyerReceiveOrderColumns = `
   bt.incoming_id AS buyerIncomingId, bt.start_height AS buyerStartHeight, bt.deadline_height AS buyerDeadlineHeight
 `;
+const settlementColumns = `
+  o.task_deadline_at AS taskDeadlineAt, s.paid_msat AS paidMsat, s.observed_at AS observedAt
+`;
 const orderView = `
-  SELECT ${orderColumns}, o.min_eligible_height AS minEligibleHeight, ${shortfallOrderColumns},
+  SELECT ${orderColumns}, ${settlementColumns}, o.min_eligible_height AS minEligibleHeight, ${shortfallOrderColumns},
     tp.evidence AS taskPriceEvidence, ${buyerReceiveOrderColumns}
   ${orderTables} ${shortfallOrderTable} ${taskPriceOrderTable} ${buyerReceiveOrderTable} WHERE o.id = ?
 `;
 
 function orderRecord(row) {
   const {
-    minEligibleHeight, shortfallHeight, taskPriceEvidence, buyerIncomingId, buyerStartHeight, buyerDeadlineHeight, ...record
+    minEligibleHeight, shortfallHeight, taskPriceEvidence, buyerIncomingId, buyerStartHeight, buyerDeadlineHeight,
+    paidMsat, observedAt, taskDeadlineAt, ...record
   } = row;
   const evidence = taskPriceEvidence == null ? null : JSON.parse(taskPriceEvidence);
   const price = normalizeFixtureTaskPrice(evidence);
@@ -236,6 +253,11 @@ function orderRecord(row) {
   const taskPrice = observerIds ? { ...price, observerIds } : price;
   return {
     ...record,
+    ...(paidMsat == null ? {} : { paidMsat }),
+    ...(taskDeadlineAt == null ? {} : { taskDeadlineAt }),
+    ...(observedAt == null ? {} : {
+      observedAt, deliveryDeadlineAt: Math.min(observedAt + deliveryWindowMs, taskDeadlineAt ?? Infinity),
+    }),
     ...(minEligibleHeight == null ? {} : { minEligibleHeight }),
     ...(shortfallHeight == null ? {} : { shortfallHeight }),
     ...(taskPrice === null ? {} : { taskPrice }),
@@ -250,10 +272,8 @@ function readBuyerReceiveReceipt(db, orderId) {
   return row?.receipt == null ? null : JSON.parse(row.receipt);
 }
 
-function payoutTables(order) {
-  return order.liability === 'delivery-shortfall'
-    ? ['shortfall_compensations', 'compensations']
-    : ['compensations', 'shortfall_compensations'];
+function payoutTable(order) {
+  return order.liability === 'delivery-shortfall' ? 'shortfall_compensations' : 'compensations';
 }
 
 function requireCondition(condition, message) {
@@ -303,6 +323,7 @@ function validatePolicy(policy) {
     quoteLifetimeMs: integer(policy.quoteLifetimeMs, 'quoteLifetimeMs'),
     maxUnpaidQuotes: integer(policy.maxUnpaidQuotes, 'maxUnpaidQuotes'),
     maxReservedUnits: integer(policy.maxReservedUnits, 'maxReservedUnits'),
+    maxFusionPrice: policy.maxFusionPrice == null ? null : integer(policy.maxFusionPrice, 'maxFusionPrice', 1_000),
     serializeProviderAccount: policy.serializeProviderAccount === undefined ? false : policy.serializeProviderAccount,
     requireFuseFrontier: policy.requireFuseFrontier === undefined ? false : policy.requireFuseFrontier,
     requireCancelFrontier: policy.requireCancelFrontier === undefined ? false : policy.requireCancelFrontier,
@@ -369,7 +390,7 @@ function readPolicy(db) {
   requireCondition(row, 'missing fixture policy');
   const policy = validatePolicy(JSON.parse(row.terms));
   const { user_version: version } = db.prepare('PRAGMA user_version').get();
-  requireCondition(policy.requireProviderPlasma === (version === providerPlasmaSchemaVersion),
+  requireCondition(policy.requireProviderPlasma === (version === 13 || version === providerPlasmaSchemaVersion),
     'Provider Plasma policy and journal version differ');
   return policy;
 }
@@ -411,7 +432,23 @@ function upgradeJournal(db) {
   if (version < 10) db.exec(observationSchema);
   if (version < 11) db.exec(taskPriceSchema);
   if (version < 12) db.exec(buyerReceiveSchema);
-  db.exec(`PRAGMA user_version = ${schemaVersion}; COMMIT;`);
+  if (version < schemaVersion) {
+    db.exec(`
+      ALTER TABLE orders ADD COLUMN ${taskDeadlineColumn};
+      ALTER TABLE settlements ADD COLUMN ${paidAmountColumn};
+      ALTER TABLE settlements ADD COLUMN ${observedAtColumn};
+      ALTER TABLE compensations RENAME TO old_compensations;
+      ALTER TABLE liabilities RENAME TO old_liabilities;
+      ${liabilitySchema}
+      ${compensationSchema('compensations', 'liabilities')}
+      INSERT INTO liabilities SELECT * FROM old_liabilities;
+      INSERT INTO compensations SELECT * FROM old_compensations;
+      DROP TABLE old_compensations;
+      DROP TABLE old_liabilities;
+      PRAGMA user_version = ${version === 13 ? providerPlasmaSchemaVersion : schemaVersion};
+    `);
+  }
+  db.exec('COMMIT;');
 }
 
 // The caller supplies observations from fixtures. This API has no transport or
@@ -499,6 +536,7 @@ class Journal {
   }
 
   snapshot() {
+    // Expired reservations count until a successful sweep or expireQuote().
     return readSnapshot(this.#db, this.#policy.inventoryUnits);
   }
 
@@ -548,6 +586,7 @@ class Journal {
   #checkProviderQuoteBudget(reservedQuotes) {
     const budget = this.#readProviderBudget();
     requireCondition(budget !== null, 'provider Plasma view unavailable');
+    requireCondition(this.#fusionPriceAllowed(budget.price), 'fusion price ceiling exceeded');
     const ready = this.#db.prepare("SELECT count(*) AS total FROM jobs WHERE status = 'ready'").get().total;
     const eligible = this.#eligibleRecoveries(budget.anchor.height);
     const fuse = providerCharge(fusePublication, budget.price);
@@ -556,9 +595,15 @@ class Journal {
     requireCondition(budget.available >= needed, 'provider Plasma budget exhausted');
   }
 
+  #fusionPriceAllowed(price) {
+    const { maxFusionPrice } = this.#policy;
+    return maxFusionPrice === null || (price !== undefined && price <= maxFusionPrice);
+  }
+
   #providerOperationPlasma(tables, observedFrontier, { signed, sourceObservation, protectEligibleReturns = false } = {}) {
     const budget = this.#readProviderBudget(observedFrontier);
     if (!budget || (signed && signed.price < budget.price) ||
+        (protectEligibleReturns && !this.#fusionPriceAllowed(budget.price)) ||
         (sourceObservation !== undefined && !matchesFixtureAnchor(sourceObservation, budget.anchor))) return null;
     const charge = signed ? BigInt(signed.amount) : providerCharge(tables, budget.price);
     let needed = charge;
@@ -591,12 +636,13 @@ class Journal {
     }
   }
 
-  quote({ orderId, beneficiary, paymentId, minEligibleHeight, taskId, buyerReceiveTask }) {
+  quote({ orderId, beneficiary, paymentId, minEligibleHeight, taskId, buyerReceiveTask, taskDeadlineAt }) {
     fixtureId(orderId, 'orderId');
     fixtureId(beneficiary, 'beneficiary');
     fixtureId(paymentId, 'paymentId');
     if (minEligibleHeight != null) integer(minEligibleHeight, 'minEligibleHeight');
     if (taskId !== undefined) fixtureId(taskId, 'taskId');
+    if (taskDeadlineAt !== undefined) integer(taskDeadlineAt, 'taskDeadlineAt');
     let receiveTask;
     if (buyerReceiveTask !== undefined) {
       const incomingId = fixtureId(buyerReceiveTask?.incomingId, 'incomingId');
@@ -611,6 +657,7 @@ class Journal {
         requireCondition(existing.beneficiary === beneficiary && existing.paymentId === paymentId &&
           (minEligibleHeight === undefined || minEligibleHeight === (existing.minEligibleHeight ?? null)) &&
           (taskId === undefined || taskId === existing.taskPrice?.taskId) &&
+          (taskDeadlineAt === undefined || taskDeadlineAt === existing.taskDeadlineAt) &&
           (receiveTask === undefined || JSON.stringify(receiveTask) === JSON.stringify(existing.buyerReceiveTask)),
           'quote conflicts with the original order');
         if (existing.inventory === 'reserved' && existing.expiresAt <= integer(this.#clock(), 'clock', 0)) {
@@ -622,6 +669,7 @@ class Journal {
       requireCondition(!this.#policy.requireTaskPlasma || taskId !== undefined, 'a task is required for this allocation');
       requireCondition(!this.#providerAccountHeld(), 'provider account held');
       const now = integer(this.#clock(), 'clock', 0);
+      requireCondition(taskDeadlineAt === undefined || taskDeadlineAt > now, 'task deadline has passed');
       this.#db.prepare("UPDATE orders SET inventory = 'released' WHERE inventory = 'reserved' AND expires_at <= ?").run(now);
       const taskIdentity = taskId ?? receiveTask?.incomingId;
       if (taskIdentity !== undefined) {
@@ -642,17 +690,21 @@ class Journal {
         requireCondition(taskPrice.availablePlasma < taskPrice.requiredFusedPlasma, 'task already has sufficient fused plasma');
         requireCondition(taskPriceFitsLot(taskPrice, this.#policy.allocationUnits), 'allocation does not cover the quoted task');
       }
+      if (taskPrice || !this.#policy.requireProviderPlasma) {
+        requireCondition(this.#fusionPriceAllowed(taskPrice?.nextFusionPrice), 'fusion price exceeds ceiling or is unavailable');
+      }
       const inventory = this.snapshot();
       const { allocationUnits, priceMsat, maxUnpaidQuotes, maxReservedUnits, quoteLifetimeMs } = this.#policy;
       requireCondition(inventory.availableUnits >= allocationUnits &&
         inventory.unpaidQuotes < maxUnpaidQuotes &&
         maxReservedUnits - inventory.reservedUnits >= allocationUnits, 'inventory admission refused');
       if (this.#policy.requireProviderPlasma) this.#checkProviderQuoteBudget(inventory.unpaidQuotes);
-      const expires = integer(now + quoteLifetimeMs, 'expiresAt');
+      const expires = integer(Math.min(now + quoteLifetimeMs, taskDeadlineAt ?? Infinity), 'expiresAt');
       this.#db.prepare(`
         INSERT INTO orders (id, beneficiary, payment_id, amount_msat, allocation_units,
-          created_at, expires_at, inventory, min_eligible_height) VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?)
-      `).run(orderId, beneficiary, paymentId, priceMsat, allocationUnits, now, expires, minEligibleHeight ?? null);
+          created_at, expires_at, inventory, min_eligible_height, task_deadline_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)
+      `).run(orderId, beneficiary, paymentId, priceMsat, allocationUnits, now, expires, minEligibleHeight ?? null, taskDeadlineAt ?? null);
       if (taskPrice) this.#db.prepare('INSERT INTO task_plasma_quotes VALUES (?, ?, ?)').run(orderId, taskId, JSON.stringify(taskPrice));
       if (receiveTask) this.#db.prepare('INSERT INTO buyer_receive_tasks (order_id, incoming_id, start_height, deadline_height) VALUES (?, ?, ?, ?)')
         .run(orderId, receiveTask.incomingId, receiveTask.startHeight, receiveTask.deadlineHeight);
@@ -743,7 +795,7 @@ class Journal {
     });
   }
 
-  acceptSettlement(observation) {
+  acceptSettlement(observation, { lndSecondPrecision = false } = {}) {
     const { paymentId, network, receiver, amountMsat, settledAt, orderHint } = observation;
     requireCondition(network === fixtureProfile.network && receiver === fixtureProfile.receiver,
       'settlement outside the fixture domain');
@@ -756,24 +808,48 @@ class Journal {
       const row = this.#db.prepare('SELECT id FROM orders WHERE payment_id = ?').get(paymentId);
       requireCondition(row, 'unknown payment');
       const order = this.#order(row.id);
-      requireCondition(amountMsat === order.amountMsat, 'settlement amount differs from the order');
+      requireCondition(amountMsat >= order.amountMsat, 'settlement amount below the order amount');
       if (order.settledAt !== null) {
-        requireCondition(settledAt === order.settledAt, 'settlement conflicts with the original record');
+        requireCondition(settledAt === order.settledAt && amountMsat === (order.paidMsat ?? order.amountMsat),
+          'settlement conflicts with the original record');
         return order;
       }
       const now = integer(this.#clock(), 'clock', 0);
-      requireCondition(order.createdAt <= settledAt && settledAt <= now, 'invalid settlement time');
+      const allowedSkew = lndSecondPrecision === true ? lndForwardSkewMs : 0;
+      if (order.createdAt > settledAt || settledAt - now > allowedSkew) {
+        throw new SettlementTimeError('invalid settlement time');
+      }
       requireCondition(order.inventory === 'reserved' || order.inventory === 'released',
         'settlement is inconsistent with the order inventory');
-      this.#db.prepare('INSERT INTO settlements VALUES (?, ?, ?)').run(paymentId, order.orderId, settledAt);
-      if (order.inventory === 'reserved' && now < order.expiresAt) {
+      integer(now + deliveryWindowMs, 'deliveryDeadlineAt');
+      this.#db.prepare('INSERT INTO settlements VALUES (?, ?, ?, ?, ?)')
+        .run(paymentId, order.orderId, settledAt, amountMsat, now);
+      const late = order.inventory === 'released' || now >= order.expiresAt;
+      // One liability per settlement. Overpayment always uses the full principal.
+      const reason = amountMsat > order.amountMsat ? 'overpaid' : late ? 'quote-expired' : null;
+      if (reason === null) {
         this.#setInventory(order.orderId, 'committed');
         this.#db.prepare("INSERT INTO jobs (order_id, status) VALUES (?, 'ready')").run(order.orderId);
       } else {
         this.#setInventory(order.orderId, 'released');
-        this.#db.prepare("INSERT INTO liabilities VALUES (?, 'quote-expired')").run(order.orderId);
+        this.#db.prepare('INSERT INTO liabilities VALUES (?, ?)').run(order.orderId, reason);
       }
       return this.#order(order.orderId);
+    });
+  }
+
+  recordDeliveryTimeout(orderId) {
+    return this.#write(() => {
+      const order = this.#order(orderId);
+      if (order.liability === 'delivery-timeout') return order;
+      requireCondition(order.job === 'ready' && order.inventory === 'committed' &&
+        order.settledAt !== null && order.liability === null, 'delivery timeout requires a ready job without publication authority');
+      requireCondition(order.deliveryDeadlineAt !== undefined &&
+        integer(this.#clock(), 'clock', 0) >= order.deliveryDeadlineAt, 'delivery deadline has not been established or reached');
+      this.#db.prepare('DELETE FROM jobs WHERE order_id = ?').run(orderId);
+      this.#setInventory(orderId, 'released');
+      this.#db.prepare("INSERT INTO liabilities VALUES (?, 'delivery-timeout')").run(orderId);
+      return this.#order(orderId);
     });
   }
 
@@ -789,6 +865,15 @@ class Journal {
     return row ? { ...row } : null;
   }
 
+  #compensationIdentityUsed(id) {
+    return Boolean(this.#db.prepare(`
+      SELECT 1 FROM compensations WHERE approval_id = :id OR payout_id = :id OR receipt_id = :id
+      UNION ALL
+      SELECT 1 FROM shortfall_compensations WHERE approval_id = :id OR payout_id = :id OR receipt_id = :id
+      LIMIT 1
+    `).get({ ':id': id }));
+  }
+
   beginCompensation({
     orderId, paymentId, amountMsat, network, provider, approvalId, destination, payoutId,
     reason, fuseId, shortfallHeight, minEligibleHeight,
@@ -798,11 +883,14 @@ class Journal {
     fixtureId(payoutId, 'payoutId');
     return this.#write(() => {
       const order = this.#order(orderId);
-      const latePayment = order.liability === 'quote-expired' && order.inventory === 'released' && order.job === null;
+      const releasedPayment = order.inventory === 'released' && order.job === null && (
+        order.liability === 'quote-expired' || (reason === order.liability &&
+          ['overpaid', 'delivery-timeout'].includes(order.liability)));
       const shortfall = order.liability === 'delivery-shortfall' && reason === order.liability &&
         order.job === 'unresolved' && fuseId === order.fuseId && shortfallHeight === order.shortfallHeight &&
         minEligibleHeight === order.minEligibleHeight;
-      requireCondition((latePayment || shortfall) && order.paymentId === paymentId && order.amountMsat === amountMsat &&
+      requireCondition((releasedPayment || shortfall) && order.paymentId === paymentId &&
+        (order.paidMsat ?? order.amountMsat) === amountMsat &&
         network === fixtureProfile.network && provider === fixtureProfile.receiver,
       'compensation approval does not match the original payment liability');
       const existing = this.readCompensation(orderId);
@@ -811,9 +899,9 @@ class Journal {
           existing.payoutId === payoutId, 'compensation approval conflicts with the original payout');
         return { ...existing, executionAuthorized: false };
       }
-      const [table, other] = payoutTables(order);
-      requireCondition(!this.#db.prepare(`SELECT 1 FROM ${other} WHERE approval_id = ? OR payout_id = ?`)
-        .get(approvalId, payoutId), 'compensation identity already belongs to another liability');
+      const table = payoutTable(order);
+      requireCondition(approvalId !== payoutId && !this.#compensationIdentityUsed(approvalId) &&
+        !this.#compensationIdentityUsed(payoutId), 'compensation identity already in use');
       this.#db.prepare(`INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`)
         .run(orderId, approvalId, payoutId, destination);
       return { approvalId, payoutId, destination, payoutReceiptId: null, executionAuthorized: true };
@@ -827,7 +915,7 @@ class Journal {
       requireCondition(intent !== null, 'no authorized compensation to reconcile');
       if (observation?.state !== 'confirmed' || observation.network !== fixtureProfile.network ||
           observation.provider !== fixtureProfile.receiver || observation.orderId !== orderId ||
-          observation.paymentId !== order.paymentId || observation.amountMsat !== order.amountMsat ||
+          observation.paymentId !== order.paymentId || observation.amountMsat !== (order.paidMsat ?? order.amountMsat) ||
           observation.payoutId !== intent.payoutId || observation.destination !== intent.destination ||
           !isFixtureId(observation.receiptId) || observation.receiptId === intent.payoutId) {
         return intent;
@@ -836,9 +924,8 @@ class Journal {
         requireCondition(intent.payoutReceiptId === observation.receiptId, 'payout receipt conflicts with the stored observation');
         return intent;
       }
-      const [table, other] = payoutTables(order);
-      requireCondition(!this.#db.prepare(`SELECT 1 FROM ${other} WHERE receipt_id = ?`).get(observation.receiptId),
-        'compensation receipt already belongs to another liability');
+      const table = payoutTable(order);
+      requireCondition(!this.#compensationIdentityUsed(observation.receiptId), 'compensation receipt already in use');
       this.#db.prepare(`UPDATE ${table} SET receipt_id = ? WHERE order_id = ?`).run(observation.receiptId, orderId);
       return { ...intent, payoutReceiptId: observation.receiptId };
     });
@@ -853,12 +940,21 @@ class Journal {
       if (order.job !== 'ready') {
         return { orderId, fuseId: order.fuseId, executionAuthorized: false, status: order.job };
       }
+      if (order.deliveryDeadlineAt !== undefined && integer(this.#clock(), 'clock', 0) >= order.deliveryDeadlineAt) {
+        return { orderId, fuseId: null, executionAuthorized: false, status: 'delivery-timeout' };
+      }
       if (this.#providerAccountHeld()) {
         return { orderId, fuseId: null, executionAuthorized: false, status: 'account-held' };
       }
       const frontier = this.#policy.requireFuseFrontier ? normalizeFixtureAccountFrontier(accountFrontier) : null;
       if (this.#policy.requireFuseFrontier && (!requiresPreparedPayload || frontier === null)) {
         return { orderId, fuseId: null, executionAuthorized: false, status: 'frontier-unobserved' };
+      }
+      if (this.#policy.maxFusionPrice !== null && (order.taskPrice || !this.#policy.requireProviderPlasma)) {
+        const price = order.taskPrice && this.#readTaskPrice(order.taskPrice.taskId, order.beneficiary);
+        if (!this.#fusionPriceAllowed(price?.nextFusionPrice)) {
+          return { orderId, fuseId: null, executionAuthorized: false, status: 'fusion-price-held' };
+        }
       }
       if (this.#policy.requireProviderPlasma &&
           !this.#providerOperationPlasma(fusePublication, frontier, { protectEligibleReturns: true })) {
@@ -932,7 +1028,7 @@ class Journal {
       if (!this.#policy.requireProviderPlasma) return true;
       if (preparation.providerPlasma !== null) return false;
       const terms = this.#providerOperationPlasma(tables, observation);
-      if (!terms) return false;
+      if (!terms || (tables === fusePublication && !this.#fusionPriceAllowed(terms.price))) return false;
       this.#db.prepare('INSERT INTO provider_plasma_signing VALUES (?, ?, ?)').run(orderId, tables.operation, terms.price);
       return true;
     });
@@ -1312,7 +1408,7 @@ function reconciliationOrder(order, stage) {
   };
 }
 
-/** Read a consistent local snapshot, with exact records available by explicit order ID. */
+/** Read a consistent local snapshot. Expired reservations remain reserved until a write releases them. */
 export function readReconciliation(path, { orderId, orderIds, includePending = false } = {}) {
   if (orderId !== undefined) fixtureId(orderId, 'orderId');
   requireCondition(orderIds === undefined || (orderId === undefined && Array.isArray(orderIds) && orderIds.length <= 60),
@@ -1377,8 +1473,9 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     const taskPriceTable = version >= 11 ? taskPriceOrderTable : '';
     const buyerReceiveColumn = version >= 12 ? `, ${buyerReceiveOrderColumns}` : '';
     const buyerReceiveTable = version >= 12 ? buyerReceiveOrderTable : '';
+    const settlementFields = version >= schemaVersion ? `, ${settlementColumns}` : '';
     const rows = db.prepare(`
-      SELECT ${orderColumns}, ${quotedHeight} AS minEligibleHeight, ${cancelColumn} AS cancelId
+      SELECT ${orderColumns}${settlementFields}, ${quotedHeight} AS minEligibleHeight, ${cancelColumn} AS cancelId
         , ${liabilityColumns} ${compensationColumns} ${frontierColumn} ${cancelFrontierColumn} ${receiveColumns} ${taskPriceColumn} ${buyerReceiveColumn}
       ${orderTables} ${cancelTable} ${liabilityTable} ${compensationTable} ${frontierTable} ${cancelFrontierTable} ${receiveTables} ${taskPriceTable}
       ${buyerReceiveTable}
@@ -1389,10 +1486,10 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
       stages[stage] += 1;
       if (row.payoutReceiptId) {
         compensatedCount += 1;
-        compensatedMsat += BigInt(row.amountMsat);
+        compensatedMsat += BigInt(row.paidMsat ?? row.amountMsat);
       } else if (row.liability !== null) {
         outstandingCount += 1;
-        outstandingMsat += BigInt(row.amountMsat);
+        outstandingMsat += BigInt(row.paidMsat ?? row.amountMsat);
       }
       if (row.inventory === 'committed' && (row.job === 'unresolved' || row.cancelId !== null)) providerHeld = true;
       if (includePending && pendingStages.has(stage)) pending.push({ orderId: fixtureId(row.orderId, 'orderId'), stage });

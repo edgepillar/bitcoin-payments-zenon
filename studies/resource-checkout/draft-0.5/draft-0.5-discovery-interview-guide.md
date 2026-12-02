@@ -39,6 +39,22 @@ The local card specifies a 12-QSR lot at 500 sats for one already-intended recei
 
 The intake returns offer SHA-256 `d160e8f91e4018839ff5a33b451b1df0f1ec269429039eb5dda508db5c616b81` for these exact terms.
 
+### Separate agent capacity offer A1
+
+The [prepared agent card](draft-0.5-discovery-offer-agent.md) asks operators about one two-operation workload under a fixed 24-QSR, 1,000-sat offer. Discuss the original workload and alternatives before showing the card. Record whether the workload needed unattended execution, whether both operations completed and which constraint mattered.
+
+```json
+{
+  "allocationAtoms": "2400000000",
+  "priceSats": "1000",
+  "profileId": "fixture-dynamic-plasma-agent-a1",
+  "taskClass": "fixture-two-automated-zenon-operations",
+  "termsSha256": "0c6e72dd58942405f4fa2d728886bd220a9615d26a775b8123775edeaaabfde6"
+}
+```
+
+The intake returns offer SHA-256 `66536ef627cb5cd2f06e474282d83de8e071cc45703ebdd7e06b4bb519513c72`. Keep the receive and agent cohorts in separate snapshots, use each card's own digest and report each cohort separately. A response to one card cannot qualify for the other's customer or provider count. The receive cohort retains the original threshold and time and interview caps. The agent card is exploratory. Allocate any time and interviews for both cards within the agreed study budget before reopening recruitment.
+
 ## Customer prompts
 
 1. Before showing the offer, ask for a specific task the person already wanted to finish. What would count as completed? By when did they need it to work and how reliably?

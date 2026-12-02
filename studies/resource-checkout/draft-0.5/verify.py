@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the files and recorded relationships in the Draft 0.5 snapshot."""
+"""Verify the study manifests and recorded relationships in the fixture package."""
 
 import argparse
 import hashlib
@@ -11,6 +11,8 @@ import sys
 
 
 STUDY = PurePosixPath("studies/resource-checkout/draft-0.5")
+CORE_STUDY = STUDY.parent
+CORE_MANIFEST = str(CORE_STUDY / "evidence/draft-manifest.json")
 MANIFEST = str(STUDY / "manifest.json")
 EVIDENCE = str(STUDY / "evidence.json")
 FIXTURE = str(STUDY / "fixtures/provider-vm.json")
@@ -47,24 +49,18 @@ def parse_json(data):
     return json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
 
 
-def verify_files(read_file, study_paths):
-    manifest = parse_json(read_file(MANIFEST))
-    require(manifest["schema"] == 1, "Unsupported manifest schema")
-    for field in ("base_commit", "base_tree"):
-        require(is_digest(manifest[field], 40), "Invalid manifest " + field)
-
+def verify_entries(read_file, files, expected_paths, prefix=PurePosixPath()):
     entries = {}
-    for entry in manifest["files"]:
+    for entry in files:
         path = entry["path"]
         require(isinstance(path, str), "Invalid manifest path")
-        parts = path.split("/")
         require(
             all(part not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]+", part)
-                for part in parts)
-            and (path == "README.md" or tuple(parts[:-1])[:len(STUDY.parts)] == STUDY.parts)
-            and path != MANIFEST,
-            "Out-of-scope manifest path",
+                for part in path.split("/")),
+            "Invalid manifest path",
         )
+        path = str(prefix / path)
+        require(path in expected_paths, "Out-of-scope manifest path")
         require(path not in entries, "Duplicate manifest path " + path)
         require(
             type(entry["bytes"]) is int and 0 <= entry["bytes"] <= MAX_FILE_BYTES
@@ -73,10 +69,7 @@ def verify_files(read_file, study_paths):
         )
         entries[path] = entry
 
-    require(
-        set(entries) | {MANIFEST} == {"README.md", *study_paths},
-        "Manifest membership differs from the study files",
-    )
+    require(set(entries) == expected_paths, "Manifest membership differs from the study files")
     data = {}
     for path, entry in entries.items():
         contents = read_file(path)
@@ -85,7 +78,27 @@ def verify_files(read_file, study_paths):
             "Byte count or SHA-256 mismatch for " + path,
         )
         data[path] = contents
-    return manifest, data
+    return data
+
+
+def verify_files(read_file, study_paths):
+    manifest = parse_json(read_file(MANIFEST))
+    require(manifest["schema"] == 1, "Unsupported fixture manifest schema")
+    for field in ("base_commit", "base_tree"):
+        require(is_digest(manifest[field], 40), "Invalid manifest " + field)
+    expected = {"README.md", *study_paths} - {MANIFEST}
+    return manifest, verify_entries(read_file, manifest["files"], expected)
+
+
+def verify_core_files(read_file, core_paths):
+    manifest = parse_json(read_file(CORE_MANIFEST))
+    require(manifest["schema_version"] == 2, "Unsupported core manifest schema")
+    expected = set(core_paths) - {CORE_MANIFEST}
+    data = verify_entries(read_file, manifest["files"], expected, CORE_STUDY)
+    sources = parse_json(data[str(CORE_STUDY / "evidence/sources.json")])["sources"]
+    require(isinstance(sources, list) and type(manifest["source_count"]) is int
+            and manifest["source_count"] == len(sources), "Core manifest source count differs")
+    return len(data)
 
 
 def canonical_json(data):
@@ -214,6 +227,16 @@ def verify_fixture(manifest, data):
         "Unexpected evidence snapshot",
     )
     go_vm, replay = (evidence[key] for key in ("go_vm", "linked_sqlite"))
+    suites = evidence["packaged_checks"]["ci_suites"]
+    suite_files = set()
+    require(isinstance(suites, dict) and suites, "Expected packaged CI suites")
+    for suite in suites.values():
+        name = suite["file"]
+        require(isinstance(name, str) and name.endswith(".test.mjs")
+                and str(STUDY / name) in data and name not in suite_files
+                and type(suite["cases"]) is int and suite["cases"] > 0,
+                "CI suite must name a unique manifest test file and a positive case count")
+        suite_files.add(name)
     fixture_bytes = canonical_json(fixture)
     require(
         sha256(fixture_bytes) == go_vm["canonical_fixture_sha256"]
@@ -294,16 +317,19 @@ def directory_at(root, relative):
     return root
 
 
-def study_files(root):
-    pending = [directory_at(root, STUDY)]
+def study_files(root, section=STUDY, *, exclude=None):
+    pending = [directory_at(root, section)]
     while pending:
         for child in pending.pop().iterdir():
+            relative = child.relative_to(root)
+            if relative == exclude:
+                continue
             mode = child.lstat().st_mode
             if stat.S_ISDIR(mode):
                 pending.append(child)
             else:
                 require(stat.S_ISREG(mode), "Expected a regular study file")
-                yield child.relative_to(root).as_posix()
+                yield relative.as_posix()
 
 
 def regular_bytes(root, name):
@@ -326,7 +352,12 @@ def main():
         root = here.parents[len(STUDY.parts) - 1]
         require(here == root / STUDY, "Run the verifier in the Draft 0.5 study directory")
         go_output = sys.stdin.buffer if args.check_go_output else None
-        report = verify(lambda name: regular_bytes(root, name), study_files(root), go_output)
+
+        def read_file(name):
+            return regular_bytes(root, name)
+
+        report = verify(read_file, study_files(root), go_output)
+        report["core_manifest_files"] = verify_core_files(read_file, study_files(root, CORE_STUDY, exclude=STUDY))
         print(json.dumps(report, sort_keys=True))
     except OSError:
         print("Verification failed. Unable to read a required file or directory.", file=sys.stderr)

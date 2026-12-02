@@ -75,6 +75,10 @@
         "cases": 4,
         "file": "qsr-checkout-journal/qsr-discovery-intake.test.mjs"
       },
+      "exposure": {
+        "cases": 5,
+        "file": "qsr-checkout-journal/qsr-exposure.test.mjs"
+      },
       "linked_sqlite_replay": {
         "cases": 1,
         "file": "qsr-checkout-native/qsr-provider-vm-replay.test.mjs",
@@ -83,6 +87,14 @@
       "lnd_timing": {
         "cases": 2,
         "file": "qsr-checkout-profiles/lnd-lookup.test.mjs"
+      },
+      "lnd_checkout_core": {
+        "cases": 8,
+        "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"
+      },
+      "zenon_plasma_controls": {
+        "cases": 5,
+        "file": "qsr-checkout-journal/zenon-plasma-controls.test.mjs"
       }
     },
     "manifest": "verify.py",

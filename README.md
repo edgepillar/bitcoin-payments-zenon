@@ -1,8 +1,8 @@
 # Bitcoin payments and Zenon: research draft
 
-**Independent research by edgepillar. Draft 0.5 discovery and offline evidence supplement.**
+**Independent research by edgepillar. Draft 0.5.1 discovery and offline evidence supplement.**
 
-Start with the [Draft 0.5 study and fixtures](studies/resource-checkout/draft-0.5/README.md) and [full proposal](studies/resource-checkout/docs/proposal.md).
+Start with the [Draft 0.5.1 study and fixtures](studies/resource-checkout/draft-0.5/README.md) and [full proposal](studies/resource-checkout/docs/proposal.md).
 
 The Draft 0.3 core proposal is unchanged. Draft 0.4 adds a [protocol, signer and node matrix](studies/resource-checkout/docs/compatibility-matrix.md), [optional interoperability research](studies/resource-checkout/docs/interop-research-boundaries.md) and a [technical supplement review](studies/resource-checkout/evidence/technical-supplement-review.md). The Draft 0.5 supplement records the selected offline checkout cases and the fixed discovery offer.
 

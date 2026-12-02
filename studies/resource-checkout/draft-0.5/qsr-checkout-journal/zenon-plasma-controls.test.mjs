@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { createLndFixtureObserver, lndFixturePaymentId } from '../qsr-checkout-profiles/lnd-lookup.mjs';
+import { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile } from './fixture-profiles.mjs';
+import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
+import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
+
+const scratch = process.env.SPV_TASK_SCRATCH;
+assert.ok(scratch, 'The Plasma cases require registered scratch files');
+const policy = {
+  inventoryUnits: 48, allocationUnits: 12, priceMsat: 500_000, quoteLifetimeMs: 60_000,
+  maxUnpaidQuotes: 4, maxReservedUnits: 48, serializeProviderAccount: true,
+};
+const providerPolicy = {
+  ...policy, requireProviderPlasma: true, requireFuseFrontier: true, requireCancelFrontier: true, requireReturnReceive: true,
+};
+const { chainId, owner } = fixtureFuseProfile;
+const { network, receiver } = fixtureProfile;
+const pricedAnchor = (height, price, frontierId, frontierHeight) => ({
+  chainId, owner, anchorId: `fixture-anchor-${height}`, height, momentumVersion: 2,
+  nextFusionPrice: price, availablePlasma: 5_000_000, frontierId, frontierHeight,
+});
+const identities = (name) => ({
+  orderId: `fixture-order-${name}`, beneficiary: `fixture-beneficiary-${name}`, paymentId: `fixture-payment-${name}`,
+});
+const settle = (journal, order) => journal.acceptSettlement({
+  paymentId: order.paymentId, network, receiver, amountMsat: order.amountMsat, settledAt: order.createdAt,
+});
+
+function database(t, name, terms, readers) {
+  const path = join(scratch, `zenon-controls-${name}.sqlite`);
+  const options = { clock: () => 10_000, ...readers };
+  let current = createJournal(path, { ...options, policy: terms });
+  t.after(() => current.close());
+  return {
+    path,
+    get journal() { return current; },
+    reopen() {
+      current.close();
+      current = reopenJournal(path, options);
+    },
+  };
+}
+
+function authorize(journal, operation, orderId, terms, view) {
+  assert.equal(journal[`check${operation}SigningFrontier`](orderId, view), true);
+  const prepared = journal[`read${operation}Preparation`](orderId);
+  const payload = Buffer.from(JSON.stringify({ ...terms, operation }));
+  const envelope = {
+    ...terms, accountFrontier: prepared.accountFrontier, providerPlasma: prepared.providerPlasma,
+    payload, payloadSha256: createHash('sha256').update(payload).digest('hex'),
+  };
+  assert.equal(journal[`authorize${operation}Publication`](orderId, envelope, view).publicationAuthorized, true);
+  return { payloadSha256: envelope.payloadSha256, accountFrontier: envelope.accountFrontier };
+}
+
+test('a persisted provider price ceiling blocks quote and fresh Fuse but permits original stock recovery', (t) => {
+  let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  const f = database(t, 'ceiling', { ...providerPolicy, maxFusionPrice: 1_100 }, {
+    readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
+  });
+  const first = f.journal.quote(identities('ceiling-a'));
+  const second = f.journal.quote(identities('ceiling-b'));
+  for (const order of [first, second]) settle(f.journal, order);
+  const fuseId = 'fixture-original-fuse';
+  const start = (orderId, id) => f.journal.beginFulfillment(orderId, id, { accountFrontier: view, requiresPreparedPayload: true });
+  assert.equal(start(first.orderId, fuseId).executionAuthorized, true);
+  view = pricedAnchor(11, 1_500, 'fixture-frontier', 5);
+  assert.equal(f.journal.checkFuseSigningFrontier(first.orderId, view), false);
+  assert.equal(f.journal.readFusePreparation(first.orderId).providerPlasma, null);
+  f.reopen();
+  assert.deepEqual(start(first.orderId, 'fixture-replacement-fuse'), {
+    orderId: first.orderId, fuseId, executionAuthorized: false, status: 'unresolved',
+  });
+  view = pricedAnchor(12, 1_100, 'fixture-frontier', 5);
+  const terms = { orderId: first.orderId, fuseId, chainId, owner, allocationUnits: 12 };
+  const fusion = authorize(f.journal, 'Fuse', first.orderId, { ...terms, beneficiary: first.beneficiary }, view);
+  const eligibleHeight = 3_611;
+  view = pricedAnchor(eligibleHeight, 1_500, fuseId, 6);
+  f.reopen();
+  assert.deepEqual(start(first.orderId, 'fixture-replacement-fuse'), {
+    orderId: first.orderId, fuseId, executionAuthorized: false, status: 'unresolved',
+  });
+  assert.equal(f.journal.observeDelivery({
+    ...terms, receiver, beneficiary: first.beneficiary, eligibleHeight, ...fusion,
+  }).job, 'delivered');
+  assert.throws(() => f.journal.quote(identities('ceiling-c')), /fusion price ceiling exceeded/);
+  assert.equal(start(second.orderId, 'fixture-too-expensive-fuse').executionAuthorized, false);
+  assert.equal(f.journal.readOrder(second.orderId).job, 'ready');
+  assert.equal(f.journal.readFusePreparation(second.orderId), null);
+  const cancelId = 'fixture-original-cancel';
+  assert.equal(f.journal.beginCancellation({ ...terms, receiver, cancelId, height: view.height }, {
+    accountFrontier: view, requiresPreparedPayload: true, sourceObservation: view,
+  }).executionAuthorized, true);
+  const { plasmaContract, qsrToken } = fixtureCancelFuseProfile;
+  const cancellation = authorize(f.journal, 'Cancel', first.orderId, {
+    ...terms, cancelId, eligibleHeight, plasmaContract, qsrToken,
+  }, view);
+  const cancelHeight = eligibleHeight + 1;
+  view = pricedAnchor(cancelHeight, 1_500, cancelId, 7);
+  const receiveId = 'fixture-original-return-receive';
+  const returned = { ...terms, receiver, cancelId, returnId: 'fixture-original-return', receiveId, cancelHeight };
+  assert.equal(f.journal.beginReturnReceive(returned, { ...view, ...cancellation }, view).executionAuthorized, true);
+  const receive = authorize(f.journal, 'Receive', first.orderId, { ...returned, eligibleHeight, plasmaContract, qsrToken }, view);
+  assert.equal(f.journal.observeReclaim({
+    ...returned, ...cancellation, receivePayloadSha256: receive.payloadSha256, receiveAccountFrontier: receive.accountFrontier,
+    kind: 'spendable-return', receiveHeight: cancelHeight + 1,
+  }).inventory, 'recovered');
+  const report = readReconciliation(f.path);
+  assert.deepEqual(report.providerAccount, { status: 'idle' });
+  assert.equal(report.inventory.committedUnits, 12);
+  assert.equal(report.schemaVersion, 15);
+});
+
+test('price ceiling fails closed when task pricing is missing and rechecks its current anchor', (t) => {
+  let price = 1_000;
+  const view = pricedAnchor(10, price, 'fixture-frontier', 5);
+  const f = database(t, 'task-price', { ...policy, maxFusionPrice: 1_000 }, {
+    readFixtureAnchor: () => view,
+    readFixtureTaskPrice: ({ taskId, beneficiary }) => ({
+      ...view, taskId, beneficiary, basePlasma: 21_000, nextFusionPrice: price, fusedUnits: 0,
+      availablePlasma: 0, requiredFusedPlasma: 21 * price,
+    }),
+  });
+  assert.throws(() => f.journal.quote(identities('missing-price')), /ceiling or is unavailable/);
+  const order = f.journal.quote({ ...identities('task-price'), taskId: 'fixture-priced-task' });
+  settle(f.journal, order);
+  price = 1_001;
+  assert.equal(f.journal.beginFulfillment(order.orderId, 'fixture-price-held').status, 'fusion-price-held');
+  assert.equal(f.journal.readOrder(order.orderId).inventory, 'committed');
+  price = 1_000;
+  assert.equal(f.journal.beginFulfillment(order.orderId, 'fixture-price-allowed').executionAuthorized, true);
+});
+
+test('settled LND replay reports the shortfall and keeps the original Fuse allocation held', (t) => {
+  let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  const f = database(t, 'shortfall', { ...providerPolicy, compensateDeliveryShortfall: true }, {
+    readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
+  });
+  const hash = '5a'.repeat(32);
+  const minEligibleHeight = 3_700;
+  const { orderId, beneficiary, allocationUnits, paymentId, amountMsat } = f.journal.quote({
+    ...identities('shortfall'), paymentId: lndFixturePaymentId(hash), minEligibleHeight,
+  });
+  let lookups = 0;
+  function observe() {
+    return createLndFixtureObserver({
+      journal: f.journal,
+      readFixtureLookup({ path }) {
+        lookups += 1;
+        assert.equal(path, `/v1/invoice/${hash}`);
+        return {
+          network, issuer: receiver, invoice: {
+            r_hash: Buffer.from(hash, 'hex').toString('base64'), value_msat: String(amountMsat),
+            amt_paid_msat: String(amountMsat), state: 'SETTLED', settle_date: '10',
+          },
+        };
+      },
+    }).observeOrder(orderId);
+  }
+  assert.deepEqual(observe(), { status: 'job-recorded', orderId, job: 'ready' });
+
+  const fuseId = 'fixture-shortfall-fuse';
+  const work = f.journal.beginFulfillment(orderId, fuseId, { requiresPreparedPayload: true, accountFrontier: view });
+  assert.equal(work.executionAuthorized, true);
+  const terms = { chainId, owner, orderId, fuseId, allocationUnits, beneficiary, minEligibleHeight };
+  const publication = authorize(f.journal, 'Fuse', orderId, terms, view);
+  const shortfallHeight = 3_611;
+  view = pricedAnchor(11, 1_100, fuseId, 6);
+  const shortfall = f.journal.observeDelivery({ ...terms, receiver, eligibleHeight: shortfallHeight, ...publication });
+  assert.equal(shortfall.job, 'unresolved');
+  assert.equal(shortfall.liability, 'delivery-shortfall');
+  assert.equal(shortfall.inventory, 'committed');
+
+  f.reopen();
+  const expected = { status: 'liability-recorded', orderId, reason: 'delivery-shortfall' };
+  assert.deepEqual(observe(), expected);
+  assert.deepEqual(f.journal.beginFulfillment(orderId, 'fixture-replacement-fuse'), {
+    orderId, fuseId, executionAuthorized: false, status: 'unresolved',
+  });
+  assert.equal(f.journal.readReclaimTerms(orderId), null);
+  const approval = {
+    orderId, paymentId, amountMsat, network, provider: receiver, reason: 'delivery-shortfall',
+    fuseId, shortfallHeight, minEligibleHeight, approvalId: 'fixture-shortfall-approval',
+    payoutId: 'fixture-shortfall-payout', destination: 'fixture-shortfall-destination',
+  };
+  assert.equal(f.journal.beginCompensation(approval).executionAuthorized, true);
+  f.journal.observeCompensation(orderId, { ...approval, state: 'confirmed', receiptId: 'fixture-shortfall-receipt' });
+  f.reopen();
+  assert.deepEqual(observe(), expected);
+  assert.equal(lookups, 1);
+  assert.equal(f.journal.snapshot().settlements, 1);
+  assert.equal(f.journal.snapshot().committedUnits, allocationUnits);
+  assert.equal(f.journal.beginCompensation(approval).executionAuthorized, false);
+  assert.deepEqual(f.journal.readReclaimTerms(orderId), {
+    observedHeight: shortfallHeight, earliestHeight: minEligibleHeight,
+  });
+  const report = readReconciliation(f.path, { orderId });
+  assert.equal(report.order.stage, 'shortfall-stock-held');
+  assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: String(amountMsat) });
+  assert.equal(report.providerAccount.status, 'held');
+});
+
+function buyerView(anchor, task, beneficiary, receiveId, height) {
+  const confirm = (momentumHeight) => ({
+    momentumHeight, momentumHash: `fixture-anchor-${momentumHeight}`, numConfirmations: anchor.height - momentumHeight + 1,
+  });
+  const send = {
+    hash: task.incomingId, toAddress: beneficiary, tokenStandard: 'fixture-znn', amount: '100000000',
+    blockType: 2, confirmationDetail: confirm(task.startHeight),
+  };
+  return {
+    anchor, creditedZnnAtoms: send.amount, fusedPlasma: 23_142, workDifficulty: 0,
+    send: { ...anchor, block: send },
+    receive: { ...anchor, block: {
+      hash: receiveId, blockType: 3, address: beneficiary, fromBlockHash: send.hash,
+      pairedAccountBlock: send, confirmationDetail: confirm(height),
+    } },
+  };
+}
+
+test('buyer coverage, receive deadlines, reuse rejection and agreements reconcile after reopen', (t) => {
+  let view = pricedAnchor(16, 1_100, 'fixture-frontier', 5);
+  let availablePlasma = 0;
+  const readFixtureAnchor = () => view;
+  const observerIds = ['fixture-observer-a', 'fixture-observer-b'];
+  const paired = (read) => observerIds.map((id) => ({ id, read: (event) => read(event) }));
+  const taskPriceReaders = paired(({ beneficiary, taskId }) => ({
+    ...view, taskId, beneficiary, basePlasma: 21_000, requiredFusedPlasma: 23_100,
+    fusedUnits: availablePlasma === 0 ? 0 : 12, availablePlasma,
+  }));
+  const f = database(t, 'buyer', { ...policy, requireTaskPlasma: true, observationReaders: observerIds }, {
+    readFixtureAnchor, taskPriceReaders,
+  });
+  const agreement = (operation, read) => createSyntheticAgreementReader({
+    operation, readFixtureAnchor, readers: paired(read),
+  });
+  const buy = (name) => {
+    const task = { incomingId: `fixture-incoming-${name}`, startHeight: 16, deadlineHeight: 20 };
+    const order = f.journal.quote({ ...identities(name), buyerReceiveTask: task, taskId: task.incomingId });
+    settle(f.journal, order);
+    assert.equal(f.journal.checkTaskPlasma(order.orderId).status, 'stock-unavailable');
+    const fuseId = `fixture-fuse-${name}`;
+    assert.equal(f.journal.beginFulfillment(order.orderId, fuseId).executionAuthorized, true);
+    assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'held' });
+    const eligibleHeight = 3_620;
+    const source = agreement('Fuse', () => ({
+      ...view, contract: { method: 'Fuse', state: 'applied', fuseId },
+      entry: { id: fuseId, owner, beneficiary: order.beneficiary, allocationUnits: 12, eligibleHeight },
+    }))(fuseId);
+    assert.ok(source);
+    assert.equal(f.journal.observeDelivery({ ...order, fuseId, receiver, eligibleHeight }, source).job, 'delivered');
+    return order;
+  };
+  const first = buy('buyer-a');
+  const second = buy('buyer-b');
+  view = pricedAnchor(22, 1_100, 'fixture-frontier', 5);
+  assert.equal(f.journal.checkTaskPlasma(first.orderId).status, 'plasma-shortfall');
+  availablePlasma = 25_200;
+  assert.equal(f.journal.checkTaskPlasma(first.orderId).status, 'covered');
+  const observe = (order, receiveId, height) => f.journal.observeBuyerReceive(order.orderId,
+    agreement('BuyerReceive', () => buyerView(view, order.buyerReceiveTask, order.beneficiary, receiveId, height))(
+      order.buyerReceiveTask.incomingId));
+  const onTime = observe(first, 'fixture-receive-on-time', 20);
+  assert.equal(onTime.status, 'confirmed-on-time');
+  assert.equal(observe(second, onTime.receiveId, 21), null);
+  const late = observe(second, 'fixture-receive-late', 21);
+  assert.equal(late.status, 'confirmed-late');
+  f.reopen();
+  const report = readReconciliation(f.path, { orderIds: [first.orderId, second.orderId] });
+  assert.deepEqual(report.providerAccount, { status: 'idle' });
+  assert.deepEqual(report.orders.map((order) => order.buyerReceiveReceipt), [onTime, late]);
+  for (const order of report.orders) {
+    assert.deepEqual(order.observationAgreements.map(({ step, observerIds }) => ({ step, observerIds })), [
+      { step: 'fuse-observed', observerIds },
+    ]);
+  }
+});
+
+test('v13 provider database upgrades to v15 and retains its original guarded settlement', (t) => {
+  let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  const f = database(t, 'upgrade', providerPolicy, {
+    readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
+  });
+  const order = f.journal.quote(identities('prior-provider'));
+  settle(f.journal, order);
+  f.journal.close();
+  const legacy = new DatabaseSync(f.path);
+  try {
+    assert.equal(legacy.prepare('PRAGMA journal_mode = TRUNCATE').get().journal_mode, 'truncate');
+    legacy.exec(`
+      ALTER TABLE orders DROP COLUMN task_deadline_at;
+      ALTER TABLE settlements DROP COLUMN paid_msat;
+      ALTER TABLE settlements DROP COLUMN observed_at;
+      PRAGMA user_version = 13;
+    `);
+  } finally {
+    legacy.close();
+  }
+  assert.equal(readReconciliation(f.path).schemaVersion, 13);
+  f.reopen();
+  assert.equal(readReconciliation(f.path).schemaVersion, 15);
+  view = pricedAnchor(11, 1_100, 'fixture-frontier', 5);
+  const work = f.journal.beginFulfillment(order.orderId, 'fixture-prior-fuse', { accountFrontier: view, requiresPreparedPayload: true });
+  assert.equal(work.executionAuthorized, true);
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, view), true);
+  assert.deepEqual(f.journal.readFusePreparation(order.orderId).providerPlasma, { price: 1_100, amount: 57_750 });
+});
