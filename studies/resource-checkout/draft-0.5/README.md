@@ -44,11 +44,11 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Exposure | Five cases with SQLite disabled cover verified duration, unresolved lower bounds, journal release, invalid traces and CLI refusal. |
 | LND timing | Two cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen and first observation at expiry. |
 | Lightning checkout accounting | Eight cases cover invoice constraints, overpayment, expiry, timeout, unresolved work, clock skew, compensation identities and historical SQLite upgrade. |
-| Zenon Plasma controls | Four cases cover price ceilings and recovery, priced task checks, buyer receive and reconciliation, and provider schema upgrade. |
+| Zenon Plasma controls | Five cases cover price ceilings and recovery, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks the manifest and both discovery offer pins, and runs all 24 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 25 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

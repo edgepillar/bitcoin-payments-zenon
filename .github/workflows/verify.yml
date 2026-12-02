@@ -73,7 +73,7 @@ jobs:
           cp -- "$STUDY_DIRECTORY/fixtures/provider-vm.json" "$scratch/provider-vm.json"
           for file in lnd-same-second lnd-same-second-expiry provider-vm-replay \
             lnd-core-{invoice,overpaid,late,timeout,unresolved,skew,payout,upgrade} \
-            zenon-controls-{ceiling,task-price,buyer,upgrade}; do
+            zenon-controls-{ceiling,task-price,shortfall,buyer,upgrade}; do
             : > "$scratch/$file.sqlite"
             : > "$scratch/$file.sqlite-journal"
           done

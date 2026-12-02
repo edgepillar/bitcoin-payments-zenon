@@ -4,7 +4,9 @@ function recordedOutcome(order) {
   if (order.job !== null && order.liability === null) {
     return { status: 'job-recorded', orderId: order.orderId, job: order.job };
   }
-  if (order.liability !== null && order.job === null) {
+  // A shortfall retains the original Fuse job for compensation and reclaim.
+  const shortfall = order.liability === 'delivery-shortfall' && order.job === 'unresolved';
+  if (order.liability !== null && (order.job === null || shortfall)) {
     return { status: 'liability-recorded', orderId: order.orderId, reason: order.liability };
   }
   throw new Error('The recorded settlement requires reconciliation');

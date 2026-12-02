@@ -8,9 +8,9 @@
       "sha256": "2edea0f1b7da911730d9e45076cbc61d17e3d77ae06105b41cd152527a39f3fc"
     },
     {
-      "bytes": 9528,
+      "bytes": 9581,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "9f098b20e70421f99a1efe3c4bec180ac2dfa73c0e27de9abb1a300bf7ad4d25"
+      "sha256": "1c30c9bfe7d55b1ed7ec936bd720c0fbd110eef073d54275916ee712fb343569"
     },
     {
       "bytes": 15046,
@@ -35,7 +35,7 @@
     {
       "bytes": 7611,
       "path": "studies/resource-checkout/draft-0.5/evidence.json",
-      "sha256": "23f1abe561b790168c56b876213a4bc550ab5dd2281f8e3a7fae90f797e02b17"
+      "sha256": "66408ab2ebc05931747820bff9d55e6e67e459a0166fa3ac943c226bfc2f7c02"
     },
     {
       "bytes": 5541,
@@ -73,9 +73,9 @@
       "sha256": "f1109933291e28e73ba6c859d93318f4dc1bca6643b33c36be867a76862b303b"
     },
     {
-      "bytes": 3227,
+      "bytes": 3411,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/synthetic-lightning-observer.mjs",
-      "sha256": "e91a4bbe896988d094098e90f1d7be5c27bc493c8e255c24588afd6a263908db"
+      "sha256": "cc0c39c0a346ca4c641040e1e33c63fe47580b76b97f125d6bb189001662aa74"
     },
     {
       "bytes": 1723,
@@ -88,9 +88,9 @@
       "sha256": "ff5f32ab71346f14bc98cc710aa8b1b089cda30522e5fb4f54ab8c98893a7c18"
     },
     {
-      "bytes": 12454,
+      "bytes": 16104,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/zenon-plasma-controls.test.mjs",
-      "sha256": "5b1411f31438dd10e3d31bb5880d812f59758918d50f721289250156bd548316"
+      "sha256": "701a024a692d34d07766996c7464221ba9cccf5e1a63eb6b4f91a2604d3e4c0c"
     },
     {
       "bytes": 11004,

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { createLndFixtureObserver, lndFixturePaymentId } from '../qsr-checkout-profiles/lnd-lookup.mjs';
 import { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile } from './fixture-profiles.mjs';
 import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
 import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
@@ -124,6 +125,75 @@ test('price ceiling fails closed when task pricing is missing and rechecks its c
   assert.equal(f.journal.readOrder(order.orderId).inventory, 'committed');
   price = 1_000;
   assert.equal(f.journal.beginFulfillment(order.orderId, 'fixture-price-allowed').executionAuthorized, true);
+});
+
+test('settled LND replay reports the shortfall and keeps the original Fuse allocation held', (t) => {
+  let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  const f = database(t, 'shortfall', { ...providerPolicy, compensateDeliveryShortfall: true }, {
+    readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
+  });
+  const hash = '5a'.repeat(32);
+  const minEligibleHeight = 3_700;
+  const { orderId, beneficiary, allocationUnits, paymentId, amountMsat } = f.journal.quote({
+    ...identities('shortfall'), paymentId: lndFixturePaymentId(hash), minEligibleHeight,
+  });
+  let lookups = 0;
+  function observe() {
+    return createLndFixtureObserver({
+      journal: f.journal,
+      readFixtureLookup({ path }) {
+        lookups += 1;
+        assert.equal(path, `/v1/invoice/${hash}`);
+        return {
+          network, issuer: receiver, invoice: {
+            r_hash: Buffer.from(hash, 'hex').toString('base64'), value_msat: String(amountMsat),
+            amt_paid_msat: String(amountMsat), state: 'SETTLED', settle_date: '10',
+          },
+        };
+      },
+    }).observeOrder(orderId);
+  }
+  assert.deepEqual(observe(), { status: 'job-recorded', orderId, job: 'ready' });
+
+  const fuseId = 'fixture-shortfall-fuse';
+  const work = f.journal.beginFulfillment(orderId, fuseId, { requiresPreparedPayload: true, accountFrontier: view });
+  assert.equal(work.executionAuthorized, true);
+  const terms = { chainId, owner, orderId, fuseId, allocationUnits, beneficiary, minEligibleHeight };
+  const publication = authorize(f.journal, 'Fuse', orderId, terms, view);
+  const shortfallHeight = 3_611;
+  view = pricedAnchor(11, 1_100, fuseId, 6);
+  const shortfall = f.journal.observeDelivery({ ...terms, receiver, eligibleHeight: shortfallHeight, ...publication });
+  assert.equal(shortfall.job, 'unresolved');
+  assert.equal(shortfall.liability, 'delivery-shortfall');
+  assert.equal(shortfall.inventory, 'committed');
+
+  f.reopen();
+  const expected = { status: 'liability-recorded', orderId, reason: 'delivery-shortfall' };
+  assert.deepEqual(observe(), expected);
+  assert.deepEqual(f.journal.beginFulfillment(orderId, 'fixture-replacement-fuse'), {
+    orderId, fuseId, executionAuthorized: false, status: 'unresolved',
+  });
+  assert.equal(f.journal.readReclaimTerms(orderId), null);
+  const approval = {
+    orderId, paymentId, amountMsat, network, provider: receiver, reason: 'delivery-shortfall',
+    fuseId, shortfallHeight, minEligibleHeight, approvalId: 'fixture-shortfall-approval',
+    payoutId: 'fixture-shortfall-payout', destination: 'fixture-shortfall-destination',
+  };
+  assert.equal(f.journal.beginCompensation(approval).executionAuthorized, true);
+  f.journal.observeCompensation(orderId, { ...approval, state: 'confirmed', receiptId: 'fixture-shortfall-receipt' });
+  f.reopen();
+  assert.deepEqual(observe(), expected);
+  assert.equal(lookups, 1);
+  assert.equal(f.journal.snapshot().settlements, 1);
+  assert.equal(f.journal.snapshot().committedUnits, allocationUnits);
+  assert.equal(f.journal.beginCompensation(approval).executionAuthorized, false);
+  assert.deepEqual(f.journal.readReclaimTerms(orderId), {
+    observedHeight: shortfallHeight, earliestHeight: minEligibleHeight,
+  });
+  const report = readReconciliation(f.path, { orderId });
+  assert.equal(report.order.stage, 'shortfall-stock-held');
+  assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: String(amountMsat) });
+  assert.equal(report.providerAccount.status, 'held');
 });
 
 function buyerView(anchor, task, beneficiary, receiveId, height) {
