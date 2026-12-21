@@ -1,5 +1,9 @@
 # Changelog
 
+## Draft 0.5.1 guard tests
+
+- Add packaged cases for quote admission, signing grants, payload identity, reclaim eligibility, return reuse and observer agreement. Journal behavior is unchanged.
+
 ## Draft 0.5.1 timeout follow-up
 
 - Let a Fuse intent that provably never received signing authority time out into a refundable liability, and refuse first signing authority from the delivery deadline on.

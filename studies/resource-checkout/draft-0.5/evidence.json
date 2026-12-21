@@ -95,6 +95,10 @@
       "zenon_plasma_controls": {
         "cases": 8,
         "file": "qsr-checkout-journal/zenon-plasma-controls.test.mjs"
+      },
+      "journal_guards": {
+        "cases": 5,
+        "file": "qsr-checkout-journal/journal-guards.test.mjs"
       }
     },
     "manifest": "verify.py",

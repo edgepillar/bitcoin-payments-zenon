@@ -8,9 +8,9 @@
       "sha256": "2edea0f1b7da911730d9e45076cbc61d17e3d77ae06105b41cd152527a39f3fc"
     },
     {
-      "bytes": 11834,
+      "bytes": 11996,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "18b6f007160359af4f447baaa323323a27be72911b7119e4cf89f8a39f0eecf4"
+      "sha256": "83a325e0ae85b66a8e23bbb6950d0c2c94f511e7d4bb02fea3470b042dcf3c2a"
     },
     {
       "bytes": 15046,
@@ -33,9 +33,9 @@
       "sha256": "606663da93e54344175c013f89de2cf35f73fb363f306065bce413f527b4a38b"
     },
     {
-      "bytes": 7611,
+      "bytes": 7729,
       "path": "studies/resource-checkout/draft-0.5/evidence.json",
-      "sha256": "7ec827b00cc846c3c50153578befe1187921978310b6009af61c79711e5230e5"
+      "sha256": "6d8b5a0ba8ba461f41a8335ffc3d987e93b6091464b2b915e53110e299ad3210"
     },
     {
       "bytes": 5541,
@@ -46,6 +46,11 @@
       "bytes": 967,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/fixture-profiles.mjs",
       "sha256": "083cd9293b0545b60b566853eb0d9acfdc2c6f7cd128002c343e47df07c8a846"
+    },
+    {
+      "bytes": 11546,
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-guards.test.mjs",
+      "sha256": "754dd3bf8cbca0af40bc6c678330fb1643f839dc1bead9b473f584d9ffa4f68c"
     },
     {
       "bytes": 79000,
@@ -118,9 +123,9 @@
       "sha256": "f4b3c129fb957c04bd95205a68b5fa5529aa739f4d71bba9d5a18b109157ce29"
     },
     {
-      "bytes": 12220,
+      "bytes": 12605,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-checkout-core.test.mjs",
-      "sha256": "cdff63eb6320dc2e6588a2bb876f1e9a57cee46df1c42106e97113c32dcaced2"
+      "sha256": "f075f2528f509b634d87d2230f4b7f02183229bb0f3bbc162db4000b05b76fe3"
     },
     {
       "bytes": 3184,

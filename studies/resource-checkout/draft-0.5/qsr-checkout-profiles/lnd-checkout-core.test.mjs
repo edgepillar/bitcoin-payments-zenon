@@ -72,8 +72,12 @@ function receipt(intent, receiptId = intent.orderId + '-receipt') {
 test('strict invoice identity and underpayment leave the reservation untouched', (t) => {
   const f = checkout(t, 'invoice');
   const order = f.quote();
-  for (const fields of [{ r_hash: 'incorrect' }, { value_msat: '4999' }, { amt_paid_msat: '4999' }]) {
+  for (const fields of [{ r_hash: 'incorrect' }, { value_msat: '4999' }, { amt_paid_msat: '4999' },
+    { is_amp: true }, { is_keysend: true }]) {
     assert.equal(observe(f.journal, order, fields).status, 'invalid-observation');
+  }
+  for (const fields of [{ network: 'fixture-other-network' }, { receiver: 'fixture-other-provider' }]) {
+    assert.throws(() => f.journal.acceptSettlement({ ...settle(order), ...fields }), /outside the fixture domain/);
   }
   assert.equal(f.journal.snapshot().settlements, 0);
   assert.equal(f.journal.snapshot().reservedUnits, 10);
@@ -199,6 +203,7 @@ test('compensation rejects conflicting intent, conflicting receipt and cross-ord
   assert.equal(f.journal.beginCompensation(intentA).executionAuthorized, false);
   assert.throws(() => f.journal.beginCompensation({ ...intentA, payoutId: 'fixture-conflicting-payout' }), /conflicts/);
   assert.throws(() => f.journal.beginCompensation({ ...intentB, approvalId: intentA.payoutId }), /already in use/);
+  assert.throws(() => f.journal.beginCompensation({ ...intentB, payoutId: intentA.approvalId }), /already in use/);
   assert.equal(f.journal.beginCompensation(intentB).executionAuthorized, true);
   f.journal.observeCompensation(a.orderId, receipt(intentA));
   assert.throws(() => f.journal.observeCompensation(a.orderId, receipt(intentA, 'fixture-conflicting-receipt')), /conflicts/);
