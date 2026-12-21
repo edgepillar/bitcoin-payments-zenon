@@ -50,7 +50,7 @@ function observer(journal, settleDate) {
 test('LND accepts the creation second and preserves one ready job across SQLite reopen', (t) => {
   const { order, journal, reopen, setTime } = createOrder(t, 'lnd-same-second');
   setTime(11_800);
-  assert.equal(observer(journal, '10').observeOrder(orderId).status, 'invalid-observation');
+  assert.equal(observer(journal, '9').observeOrder(orderId).status, 'invalid-observation');
   assert.equal(journal.readOrder(orderId).settledAt, null);
   assert.equal(journal.snapshot().reservedUnits, 10);
 

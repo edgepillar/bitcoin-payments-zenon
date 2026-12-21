@@ -72,7 +72,7 @@ jobs:
           scratch="$(mktemp -d "$RUNNER_TEMP/draft-05-replay.XXXXXX")"
           cp -- "$STUDY_DIRECTORY/fixtures/provider-vm.json" "$scratch/provider-vm.json"
           for file in lnd-same-second lnd-same-second-expiry provider-vm-replay \
-            lnd-core-{invoice,overpaid,late,timeout,unresolved,skew,payout,upgrade} \
+            lnd-core-{invoice,overpaid,late,timeout,unresolved,skew,behind,payout,upgrade} \
             zenon-controls-{ceiling,unsigned,authority,frontier-only,task-price,shortfall,buyer,upgrade} \
             guards-{admission,signing,reclaim,returns}; do
             : > "$scratch/$file.sqlite"

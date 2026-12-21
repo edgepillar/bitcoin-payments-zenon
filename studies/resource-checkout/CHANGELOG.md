@@ -1,5 +1,10 @@
 # Changelog
 
+## Draft 0.5.1 recoverable observations
+
+- Tolerate one second of LND clock lag, matching the existing forward bound, so a payment made just after the quote is recorded.
+- Let an interrupted publication repeat its identical signed bytes while the account frontier has not moved.
+
 ## Draft 0.5.1 guard tests
 
 - Add packaged cases for quote admission, signing grants, payload identity, reclaim eligibility, return reuse and observer agreement. Journal behavior is unchanged.

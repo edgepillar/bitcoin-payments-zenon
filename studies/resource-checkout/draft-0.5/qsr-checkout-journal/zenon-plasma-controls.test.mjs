@@ -188,13 +188,15 @@ test('recorded signing authority keeps the lot held and its original bytes publi
   assert.throws(() => f.journal.recordDeliveryTimeout(orderId), /delivery timeout requires/);
   const terms = { orderId, fuseId, chainId, owner, allocationUnits: 12, beneficiary };
   publish(f.journal, 'Fuse', orderId, terms, view);
+  f.reopen();
+  publish(f.journal, 'Fuse', orderId, terms, view);
   assert.throws(() => f.journal.recordDeliveryTimeout(orderId), /delivery timeout requires/);
   assert.equal(f.journal.snapshot().committedUnits, 12);
   assert.equal(f.journal.snapshot().liabilities, 0);
   assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'held' });
 });
 
-test('a journal that does not record signing authority keeps an unsigned Fuse held past the deadline', (t) => {
+test('a journal that does not record signing authority keeps the Fuse held past the deadline and after a conflict', (t) => {
   let now = 10_000;
   const view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
   const f = database(t, 'frontier-only', { ...policy, requireFuseFrontier: true }, { clock: () => now });
@@ -203,8 +205,19 @@ test('a journal that does not record signing authority keeps an unsigned Fuse he
   f.journal.beginFulfillment(order.orderId, 'fixture-frontier-only-fuse', { accountFrontier: view, requiresPreparedPayload: true });
   assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, view), true);
   now += 1;
-  assert.equal(f.journal.readFusePreparation(order.orderId).payload, null);
+  const { payload: stored, accountFrontier } = f.journal.readFusePreparation(order.orderId);
+  assert.equal(stored, null);
   assert.throws(() => f.journal.recordDeliveryTimeout(order.orderId), /delivery timeout requires/);
+
+  const payload = Buffer.from('signed before the frontier moved');
+  const envelope = {
+    orderId: order.orderId, fuseId: 'fixture-frontier-only-fuse', chainId, owner, allocationUnits: 12,
+    beneficiary: order.beneficiary, accountFrontier, payload, payloadSha256: createHash('sha256').update(payload).digest('hex'),
+  };
+  for (const frontier of [pricedAnchor(11, 1_100, 'fixture-intervening-block', 6), view]) {
+    assert.equal(f.journal.authorizeFusePublication(order.orderId, envelope, frontier).publicationAuthorized, false);
+    assert.equal(f.journal.readFusePreparation(order.orderId).publicationState, 'conflicted');
+  }
   assert.equal(f.journal.snapshot().committedUnits, 12);
 });
 

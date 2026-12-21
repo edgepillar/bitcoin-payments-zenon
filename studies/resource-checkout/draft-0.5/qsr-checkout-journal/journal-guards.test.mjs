@@ -93,6 +93,13 @@ test('one Fuse grant binds one payload at its signed price and one matching deli
   f.move(12, 'fixture-frontier', 5);
   assert.equal(f.journal.authorizeFusePublication(orderId, replacement, f.view), null);
   assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view).publicationAuthorized, true);
+  assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view).publicationAuthorized, true);
+  assert.equal(f.journal.authorizeFusePublication(orderId, replacement, f.view), null);
+  f.move(13, 'fixture-frontier', 5, 1_200);
+  assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view).publicationAuthorized, false);
+  f.move(14, fuseId, 6);
+  assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view).publicationAuthorized, false);
+  assert.equal(f.journal.readFusePreparation(orderId).publicationState, 'authorized');
 
   const delivery = { ...terms, receiver, eligibleHeight, ...published(signed) };
   for (const fields of [{ beneficiary: 'fixture-other-beneficiary' }, { allocationUnits: 11 }, { receiver: 'fixture-other-provider' }]) {

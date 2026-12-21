@@ -1,6 +1,8 @@
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import { createSyntheticLightningObserver } from '../qsr-checkout-journal/synthetic-lightning-observer.mjs';
 
+// Mirrors the journal's forward bound for an LND clock that runs behind the journal clock.
+const lndBackwardSkewMs = 1_000;
 const identity = /^fixture-lnd-([a-z0-9]{50})$/;
 const states = new Map([
   ['OPEN', 'open'], ['ACCEPTED', 'held'], ['CANCELED', 'canceled'], ['SETTLED', 'settled'],
@@ -46,9 +48,9 @@ function normalizeInvoice(response, hash, paymentId, createdAt) {
   if (paidMsat === null || paidMsat < invoiceMsat || seconds === null ||
       !Number.isSafeInteger(seconds * 1_000)) return false;
   const secondStart = seconds * 1_000;
-  // The invoice's creation time bounds settlement within its first reported second.
-  const sameSecond = secondStart < createdAt && createdAt - secondStart < 1_000;
-  return { ...normalized, paidMsat, settledAt: sameSecond ? createdAt : secondStart };
+  // LND truncates to seconds and its clock may lag. Order creation bounds a settlement within that tolerance.
+  const nearCreation = secondStart < createdAt && createdAt - secondStart < 1_000 + lndBackwardSkewMs;
+  return { ...normalized, paidMsat, settledAt: nearCreation ? createdAt : secondStart };
 }
 
 /** Normalize LND REST-shaped fixtures into the existing journal observer. */

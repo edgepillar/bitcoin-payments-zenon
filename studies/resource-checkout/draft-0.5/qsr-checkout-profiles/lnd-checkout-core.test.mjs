@@ -191,6 +191,22 @@ test('LND forward skew is bounded at 1000 ms and replay preserves the observatio
   assert.equal(f.journal.snapshot().settlements, 1);
 });
 
+test('LND backward skew is bounded at 1000 ms and records the settlement at order creation', (t) => {
+  const f = checkout(t, 'behind');
+  f.time(11_999);
+  const within = f.quote('behind-within');
+  f.time(12_000);
+  const beyond = f.quote('behind-beyond');
+  assert.equal(observe(f.journal, within, { settle_date: '10' }).status, 'job-recorded');
+  assert.equal(f.journal.readOrder(within.orderId).settledAt, 11_999);
+  assert.equal(observe(f.journal, beyond, { settle_date: '10' }).status, 'invalid-observation');
+  assert.equal(f.journal.snapshot().settlements, 1);
+  f.time(beyond.expiresAt);
+  f.reopen();
+  assert.equal(observe(f.journal, within, { settle_date: '10' }).status, 'job-recorded');
+  assert.equal(observe(f.journal, beyond, { settle_date: '11' }).reason, 'quote-expired');
+});
+
 test('compensation rejects conflicting intent, conflicting receipt and cross-order identity reuse', (t) => {
   const f = checkout(t, 'payout');
   const a = f.quote('payout-a');

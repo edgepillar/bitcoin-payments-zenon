@@ -1113,7 +1113,10 @@ class Journal {
           .run(payload, payloadSha256, orderId);
       }
       if (!original.accountFrontier) return { payload, payloadSha256, publicationAuthorized: original.payload === null };
-      const publicationAuthorized = this.#checkFrontier(tables, orderId, original, observedFrontier) &&
+      // Identical bytes name one block, so an interrupted broadcast may repeat while the frontier has not moved.
+      const repeated = original.publicationState === 'authorized' &&
+        matchesFixtureAccountFrontier(original.accountFrontier, observedFrontier);
+      const publicationAuthorized = (repeated || this.#checkFrontier(tables, orderId, original, observedFrontier)) &&
         (!this.#policy.requireProviderPlasma || this.#providerOperationPlasma(tables, observedFrontier, { signed: terms }) !== null);
       if (publicationAuthorized) {
         this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'authorized' WHERE order_id = ?`).run(orderId);
