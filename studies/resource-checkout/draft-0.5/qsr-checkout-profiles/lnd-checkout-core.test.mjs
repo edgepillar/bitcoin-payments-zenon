@@ -117,6 +117,11 @@ test('late observation records one claim per payment and counts unswept stock', 
   assert.equal(observe(f.journal, excess, { amt_paid_msat: '5100' }).reason, 'overpaid');
   assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 2, amountMsat: '10100' });
   assert.equal(f.journal.snapshot().jobs, 0);
+  for (const reason of ['overpaid', 'delivery-timeout', 'delivery-shortfall']) {
+    assert.throws(() => f.journal.beginCompensation(approval(exact, reason)), /does not match/);
+  }
+  assert.throws(() => f.journal.beginCompensation(approval(excess, undefined, 5_100)), /does not match/);
+  assert.equal(f.journal.beginCompensation(approval(exact, undefined)).executionAuthorized, true);
 });
 
 test('delivery timeout uses the earlier task deadline and commits exactly once', (t) => {

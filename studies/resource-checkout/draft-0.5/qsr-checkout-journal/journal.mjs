@@ -838,14 +838,31 @@ class Journal {
     });
   }
 
+  #deliveryDeadlineReached(order) {
+    return order.deliveryDeadlineAt !== undefined && integer(this.#clock(), 'clock', 0) >= order.deliveryDeadlineAt;
+  }
+
+  // Only a provider Plasma journal records signing authority, so only it can prove that none was granted.
+  // Other policies leave providerPlasma undefined and keep the hold.
+  #fuseNeverAuthorized(order) {
+    const { payload, providerPlasma } = this.readFusePreparation(order.orderId) ?? {};
+    return order.job === 'unresolved' && payload === null && providerPlasma === null;
+  }
+
   recordDeliveryTimeout(orderId) {
     return this.#write(() => {
       const order = this.#order(orderId);
       if (order.liability === 'delivery-timeout') return order;
-      requireCondition(order.job === 'ready' && order.inventory === 'committed' &&
-        order.settledAt !== null && order.liability === null, 'delivery timeout requires a ready job without publication authority');
-      requireCondition(order.deliveryDeadlineAt !== undefined &&
-        integer(this.#clock(), 'clock', 0) >= order.deliveryDeadlineAt, 'delivery deadline has not been established or reached');
+      const unsigned = this.#fuseNeverAuthorized(order);
+      requireCondition((order.job === 'ready' || unsigned) && order.inventory === 'committed' &&
+        order.settledAt !== null && order.liability === null,
+      'delivery timeout requires a ready job or a Fuse that provably never received signing authority');
+      requireCondition(this.#deliveryDeadlineReached(order), 'delivery deadline has not been established or reached');
+      if (unsigned) {
+        for (const table of [fusePublication.frontier, fusePublication.preparation]) {
+          this.#db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
+        }
+      }
       this.#db.prepare('DELETE FROM jobs WHERE order_id = ?').run(orderId);
       this.#setInventory(orderId, 'released');
       this.#db.prepare("INSERT INTO liabilities VALUES (?, 'delivery-timeout')").run(orderId);
@@ -883,9 +900,9 @@ class Journal {
     fixtureId(payoutId, 'payoutId');
     return this.#write(() => {
       const order = this.#order(orderId);
-      const releasedPayment = order.inventory === 'released' && order.job === null && (
-        order.liability === 'quote-expired' || (reason === order.liability &&
-          ['overpaid', 'delivery-timeout'].includes(order.liability)));
+      const releasedPayment = order.inventory === 'released' && order.job === null &&
+        ['quote-expired', 'overpaid', 'delivery-timeout'].includes(order.liability) &&
+        (reason === order.liability || (reason === undefined && order.liability === 'quote-expired'));
       const shortfall = order.liability === 'delivery-shortfall' && reason === order.liability &&
         order.job === 'unresolved' && fuseId === order.fuseId && shortfallHeight === order.shortfallHeight &&
         minEligibleHeight === order.minEligibleHeight;
@@ -940,7 +957,7 @@ class Journal {
       if (order.job !== 'ready') {
         return { orderId, fuseId: order.fuseId, executionAuthorized: false, status: order.job };
       }
-      if (order.deliveryDeadlineAt !== undefined && integer(this.#clock(), 'clock', 0) >= order.deliveryDeadlineAt) {
+      if (this.#deliveryDeadlineReached(order)) {
         return { orderId, fuseId: null, executionAuthorized: false, status: 'delivery-timeout' };
       }
       if (this.#providerAccountHeld()) {
@@ -1027,6 +1044,8 @@ class Journal {
       if (preparation?.payload !== null || !this.#checkFrontier(tables, orderId, preparation, observation)) return false;
       if (!this.#policy.requireProviderPlasma) return true;
       if (preparation.providerPlasma !== null) return false;
+      // An unsigned Fuse past its deadline can still time out. Signed bytes stay publishable.
+      if (tables === fusePublication && this.#deliveryDeadlineReached(this.#order(orderId))) return false;
       const terms = this.#providerOperationPlasma(tables, observation);
       if (!terms || (tables === fusePublication && !this.#fusionPriceAllowed(terms.price))) return false;
       this.#db.prepare('INSERT INTO provider_plasma_signing VALUES (?, ?, ?)').run(orderId, tables.operation, terms.price);

@@ -45,8 +45,7 @@ function database(t, name, terms, readers) {
   };
 }
 
-function authorize(journal, operation, orderId, terms, view) {
-  assert.equal(journal[`check${operation}SigningFrontier`](orderId, view), true);
+function publish(journal, operation, orderId, terms, view) {
   const prepared = journal[`read${operation}Preparation`](orderId);
   const payload = Buffer.from(JSON.stringify({ ...terms, operation }));
   const envelope = {
@@ -55,6 +54,11 @@ function authorize(journal, operation, orderId, terms, view) {
   };
   assert.equal(journal[`authorize${operation}Publication`](orderId, envelope, view).publicationAuthorized, true);
   return { payloadSha256: envelope.payloadSha256, accountFrontier: envelope.accountFrontier };
+}
+
+function authorize(journal, operation, orderId, terms, view) {
+  assert.equal(journal[`check${operation}SigningFrontier`](orderId, view), true);
+  return publish(journal, operation, orderId, terms, view);
 }
 
 test('a persisted provider price ceiling blocks quote and fresh Fuse but permits original stock recovery', (t) => {
@@ -113,6 +117,95 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
   assert.deepEqual(report.providerAccount, { status: 'idle' });
   assert.equal(report.inventory.committedUnits, 12);
   assert.equal(report.schemaVersion, 15);
+});
+
+test('a Fuse without signing authority times out into a refundable liability and frees the provider account', (t) => {
+  let now = 10_000;
+  let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  const f = database(t, 'unsigned', { ...providerPolicy, maxFusionPrice: 1_100 }, {
+    clock: () => now,
+    readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
+  });
+  const moved = f.journal.quote(identities('unsigned-frontier'));
+  const priced = f.journal.quote(identities('unsigned-price'));
+  const start = (orderId, id) => f.journal.beginFulfillment(orderId, id, { accountFrontier: view, requiresPreparedPayload: true });
+  settle(f.journal, moved);
+  assert.equal(start(moved.orderId, 'fixture-unsigned-fuse-a').executionAuthorized, true);
+  view = pricedAnchor(11, 1_100, 'fixture-intervening-block', 6);
+  assert.equal(f.journal.checkFuseSigningFrontier(moved.orderId, view), false);
+  assert.equal(f.journal.readFusePreparation(moved.orderId).publicationState, 'conflicted');
+  now = 60_000;
+  assert.equal(settle(f.journal, priced).deliveryDeadlineAt, 180_000);
+  now = 129_999;
+  assert.throws(() => f.journal.recordDeliveryTimeout(moved.orderId), /deadline/);
+  assert.equal(start(priced.orderId, 'fixture-unsigned-fuse-b').status, 'account-held');
+
+  now = 130_000;
+  const expired = f.journal.recordDeliveryTimeout(moved.orderId);
+  assert.deepEqual([expired.job, expired.inventory, expired.liability], [null, 'released', 'delivery-timeout']);
+  f.reopen();
+  assert.deepEqual(f.journal.recordDeliveryTimeout(moved.orderId), expired);
+  assert.equal(f.journal.readFusePreparation(moved.orderId), null);
+  assert.equal(f.journal.checkFuseSigningFrontier(moved.orderId, view), false);
+  assert.throws(() => start(moved.orderId, 'fixture-unsigned-fuse-c'), /no fulfillment job/);
+
+  assert.equal(start(priced.orderId, 'fixture-unsigned-fuse-b').executionAuthorized, true);
+  view = pricedAnchor(12, 1_500, 'fixture-intervening-block', 6);
+  assert.equal(f.journal.checkFuseSigningFrontier(priced.orderId, view), false);
+  view = pricedAnchor(13, 1_100, 'fixture-intervening-block', 6);
+  now = 180_000;
+  assert.equal(f.journal.checkFuseSigningFrontier(priced.orderId, view), false);
+  assert.equal(f.journal.readFusePreparation(priced.orderId).providerPlasma, null);
+  assert.equal(f.journal.recordDeliveryTimeout(priced.orderId).liability, 'delivery-timeout');
+
+  const report = readReconciliation(f.path);
+  assert.deepEqual(report.paymentLiabilities, { count: 2, amountMsat: '1000000' });
+  assert.deepEqual(report.providerAccount, { status: 'idle' });
+  assert.equal(report.inventory.committedUnits, 0);
+  assert.equal(f.journal.beginCompensation({
+    orderId: moved.orderId, paymentId: moved.paymentId, amountMsat: moved.amountMsat, network, provider: receiver,
+    reason: 'delivery-timeout', approvalId: 'fixture-unsigned-approval', payoutId: 'fixture-unsigned-payout',
+    destination: 'fixture-unsigned-destination',
+  }).executionAuthorized, true);
+});
+
+test('recorded signing authority keeps the lot held and its original bytes publishable past the deadline', (t) => {
+  let now = 10_000;
+  const view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  const f = database(t, 'authority', providerPolicy, {
+    clock: () => now,
+    readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
+  });
+  const order = f.journal.quote(identities('authority'));
+  const { orderId, beneficiary } = order;
+  now = settle(f.journal, order).deliveryDeadlineAt - 1;
+  const fuseId = 'fixture-authority-fuse';
+  assert.equal(f.journal.beginFulfillment(orderId, fuseId, { accountFrontier: view, requiresPreparedPayload: true }).executionAuthorized, true);
+  assert.equal(f.journal.checkFuseSigningFrontier(orderId, view), true);
+  now += 3_600_000;
+  f.reopen();
+  assert.equal(f.journal.readFusePreparation(orderId).payload, null);
+  assert.throws(() => f.journal.recordDeliveryTimeout(orderId), /delivery timeout requires/);
+  const terms = { orderId, fuseId, chainId, owner, allocationUnits: 12, beneficiary };
+  publish(f.journal, 'Fuse', orderId, terms, view);
+  assert.throws(() => f.journal.recordDeliveryTimeout(orderId), /delivery timeout requires/);
+  assert.equal(f.journal.snapshot().committedUnits, 12);
+  assert.equal(f.journal.snapshot().liabilities, 0);
+  assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'held' });
+});
+
+test('a journal that does not record signing authority keeps an unsigned Fuse held past the deadline', (t) => {
+  let now = 10_000;
+  const view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  const f = database(t, 'frontier-only', { ...policy, requireFuseFrontier: true }, { clock: () => now });
+  const order = f.journal.quote(identities('frontier-only'));
+  now = settle(f.journal, order).deliveryDeadlineAt - 1;
+  f.journal.beginFulfillment(order.orderId, 'fixture-frontier-only-fuse', { accountFrontier: view, requiresPreparedPayload: true });
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, view), true);
+  now += 1;
+  assert.equal(f.journal.readFusePreparation(order.orderId).payload, null);
+  assert.throws(() => f.journal.recordDeliveryTimeout(order.orderId), /delivery timeout requires/);
+  assert.equal(f.journal.snapshot().committedUnits, 12);
 });
 
 test('price ceiling fails closed when task pricing is missing and rechecks its current anchor', (t) => {

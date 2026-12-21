@@ -50,7 +50,7 @@ Bind the invoice network, issuer, payment hash and amount to that order. Verify 
 
 ## Payment and fulfillment states
 
-Use separate durable records for payment, authorization, native execution and delivery. The following is a proposed contract for an adapter; none of these transitions is implemented or tested in this repository.
+Use separate durable records for payment, authorization, native execution and delivery. The following is a proposed contract for an adapter. The [Draft 0.5.1 fixtures](../draft-0.5/README.md) exercise part of it with synthetic observations and an offline SQLite journal. No live adapter is implemented or tested in this repository.
 
 | Record | Required transition and invariant |
 | --- | --- |

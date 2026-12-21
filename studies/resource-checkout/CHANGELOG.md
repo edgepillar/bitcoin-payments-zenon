@@ -1,5 +1,11 @@
 # Changelog
 
+## Draft 0.5.1 timeout follow-up
+
+- Let a Fuse intent that provably never received signing authority time out into a refundable liability, and refuse first signing authority from the delivery deadline on.
+- Reject a compensation reason that contradicts a recorded quote-expiry liability.
+- List open design limits, correct the discovery status and architecture scope, and allow more time for the manual Go check.
+
 ## Draft 0.5.1 offline checkout hardening
 
 - Journal the full amount of terminal overpayments, route unstarted delivery timeouts to compensation and retain stock when Fuse authority is unresolved.

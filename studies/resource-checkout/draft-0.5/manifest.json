@@ -8,9 +8,9 @@
       "sha256": "2edea0f1b7da911730d9e45076cbc61d17e3d77ae06105b41cd152527a39f3fc"
     },
     {
-      "bytes": 9724,
+      "bytes": 11834,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "26da775751dd905e0f63e71087c250a3fcbdcd29899ced6217dc2b9ebcc60bf4"
+      "sha256": "18b6f007160359af4f447baaa323323a27be72911b7119e4cf89f8a39f0eecf4"
     },
     {
       "bytes": 15046,
@@ -35,7 +35,7 @@
     {
       "bytes": 7611,
       "path": "studies/resource-checkout/draft-0.5/evidence.json",
-      "sha256": "66408ab2ebc05931747820bff9d55e6e67e459a0166fa3ac943c226bfc2f7c02"
+      "sha256": "7ec827b00cc846c3c50153578befe1187921978310b6009af61c79711e5230e5"
     },
     {
       "bytes": 5541,
@@ -48,9 +48,9 @@
       "sha256": "083cd9293b0545b60b566853eb0d9acfdc2c6f7cd128002c343e47df07c8a846"
     },
     {
-      "bytes": 78044,
+      "bytes": 79000,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal.mjs",
-      "sha256": "cd05f69b8af7cdce833e5386cb7246f47434cf10500a01b7b100b80c94491d35"
+      "sha256": "a81fdf4edc224c46c1a3e1ca4558fe22e346d812cc0c815912a394ddbe68bbb6"
     },
     {
       "bytes": 7243,
@@ -88,9 +88,9 @@
       "sha256": "ff5f32ab71346f14bc98cc710aa8b1b089cda30522e5fb4f54ab8c98893a7c18"
     },
     {
-      "bytes": 16558,
+      "bytes": 22046,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/zenon-plasma-controls.test.mjs",
-      "sha256": "d446c10b738ad930855090ef9c0862ccce938ca2fe924ad9d1e4bb5d1d697bad"
+      "sha256": "149d6347d12934be4f0a3f36e5cd304457157a65b86e427a614bb21574f95396"
     },
     {
       "bytes": 11004,
@@ -118,9 +118,9 @@
       "sha256": "f4b3c129fb957c04bd95205a68b5fa5529aa739f4d71bba9d5a18b109157ce29"
     },
     {
-      "bytes": 11833,
+      "bytes": 12220,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-checkout-core.test.mjs",
-      "sha256": "e081c75d70d8640ecec07ec47c9eecbe769c84eaf6da0871c989fa12e23d45ed"
+      "sha256": "cdff63eb6320dc2e6588a2bb876f1e9a57cee46df1c42106e97113c32dcaced2"
     },
     {
       "bytes": 3184,

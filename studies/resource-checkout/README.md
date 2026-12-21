@@ -37,7 +37,7 @@ Proceed with demand discovery capped at two weeks and three person-days. Any imp
 
 ## Discovery outreach status
 
-2 December 2026. The public receive interview invitation closed on 29 November 2026 without participant responses. Recruitment is paused. The study has no recorded interview evidence. The two fixed cards are available for use if interviews resume. [Invitation #4](https://github.com/edgepillar/bitcoin-payments-zenon/issues/4), [interview guide](draft-0.5/draft-0.5-discovery-interview-guide.md)
+21 December 2026. Two public requests have received no participant responses. The receive interview invitation was open from 28 to 29 November 2026. A broader request opened on 3 December 2026 and remains open. It asks for discovery input on both fixed cards alongside review and measurement requests. The study has no recorded interview evidence, so demand remains untested. Silence on these requests is not evidence of low demand, because their reach among eligible people is unknown. [Invitation #4](https://github.com/edgepillar/bitcoin-payments-zenon/issues/4), [request #6](https://github.com/edgepillar/bitcoin-payments-zenon/issues/6), [interview guide](draft-0.5/draft-0.5-discovery-interview-guide.md)
 
 The proposed experiment distinguishes three questions:
 
@@ -53,7 +53,7 @@ A settled Lightning invoice also does not establish that a customer spent a held
 
 The core source register preserves its 28 October 2026 observation boundary. Draft 0.5 cites additional pinned sources in its own [evidence appendix](draft-0.5/draft-0.5-discovery-appendix.md). A source file, merged change, release, developer report and actual deployed behavior are different evidence levels. Draft 0.3 records reviewed GitHub file commits, content hashes and dated PR/release observations. External pages and repository metadata retain explicit limits. This source register is not an execution manifest.
 
-The published prototype uses synthetic Lightning observations and SQLite state. The [Draft 0.5 verification instructions](draft-0.5/README.md) distinguish the packaged checks from earlier executions on their recorded inputs. Native Go results use a pinned mock VM. Operator, live payment, active-rule and discovery evidence belong to the later acceptance gates.
+The published prototype uses synthetic Lightning observations and SQLite state. The [Draft 0.5 verification instructions](draft-0.5/README.md) distinguish the packaged checks from earlier executions on their recorded inputs. Native Go results use a pinned mock VM. An [external execution review](https://github.com/edgepillar/bitcoin-payments-zenon/pull/5#issuecomment-7338242276) reran the 25 cases packaged at `28286a3` and confirmed that two hardening checks fail when their guards are reverted. It covers that revision only and is not a security audit. Operator, live payment, active-rule and discovery evidence belong to the later acceptance gates.
 
 ## Independence and draft status
 
