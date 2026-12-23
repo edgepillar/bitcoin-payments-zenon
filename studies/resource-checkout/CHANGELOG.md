@@ -1,5 +1,10 @@
 # Changelog
 
+## Draft 0.5.1 separate claims and stock
+
+- Record the customer's claim at every missed delivery deadline, as the agent card states, including a Fuse that may still be delivered or is first verified late.
+- Track claims, committed lots and the provider account hold separately. A confirmed shortfall no longer blocks other paid orders, and an unpaid claim no longer blocks reclaim.
+
 ## Draft 0.5.1 recoverable observations
 
 - Tolerate one second of LND clock lag, matching the existing forward bound, so a payment made just after the quote is recorded.

@@ -21,7 +21,7 @@ The settlement fixture represents a trusted issuer and network through a local e
 
 ## Operator reconciliation boundary
 
-An intervening block can invalidate the expected receive frontier while the lot remains committed. In the serialized provider profile, an unresolved Fuse or a cancellation on committed stock can hold new provider-account authorizations. The linked replay exercises this fail-closed boundary with zero inventory releases.
+An intervening block can invalidate the expected receive frontier while the lot remains committed. In the serialized provider profile, a Fuse with an unknown outcome or a cancellation on committed stock holds new provider-account authorizations. The linked replay exercises this fail-closed boundary with zero inventory releases.
 
 Keep the affected account held and retain the original authorized operation references and any recorded receive identity in private evidence. Reconcile the cancellation result, exact refund send, matching confirmed credit, spendable QSR and current account frontier against an authoritative view. A frontier mismatch is a manual operator acceptance gate. Before resuming availability, have the operator record the reconciled disposition and verify the inventory accounting under the accepted runtime procedure. If any observation remains ambiguous or the receive queue stalls, keep the original stock committed and escalate to the operator. This fixture exposes the hold for that procedure. [Linked replay](qsr-checkout-native/qsr-provider-vm-replay.test.mjs)
 

@@ -147,28 +147,83 @@ test('delivery timeout uses the earlier task deadline and commits exactly once',
   assert.equal(f.journal.snapshot().availableUnits, 20);
   assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '5000' });
   const intent = approval(order, 'delivery-timeout');
+  assert.throws(() => f.journal.beginCompensation({ ...intent, fuseId: 'fixture-never-authorized' }), /does not match/);
   assert.equal(f.journal.beginCompensation(intent).executionAuthorized, true);
   f.journal.observeCompensation(order.orderId, receipt(intent));
   assert.deepEqual(readReconciliation(f.path).compensationPaid, { count: 1, amountMsat: '5000' });
 });
 
-test('unresolved authority keeps stock committed beyond the two-minute delivery window', (t) => {
+test('a missed deadline records the claim and keeps a possibly published Fuse with its lot', (t) => {
   const f = checkout(t, 'unresolved');
   const order = f.quote();
+  const { orderId, beneficiary } = order;
   f.time(12_000);
   assert.equal(f.journal.acceptSettlement(settle(order)).deliveryDeadlineAt, 132_000);
   f.time(131_999);
-  const originalId = 'fixture-original-service-operation';
-  assert.equal(f.journal.beginFulfillment(order.orderId, originalId).executionAuthorized, true);
+  const fuseId = 'fixture-original-service-operation';
+  assert.equal(f.journal.beginFulfillment(orderId, fuseId).executionAuthorized, true);
+  assert.throws(() => f.journal.recordDeliveryTimeout(orderId), /deadline/);
   f.reopen();
   f.time(132_000);
-  assert.throws(() => f.journal.recordDeliveryTimeout(order.orderId), /requires a ready job/);
-  assert.throws(() => f.journal.beginCompensation(approval(order, 'delivery-timeout')), /does not match/);
-  assert.deepEqual(f.journal.beginFulfillment(order.orderId, 'fixture-replacement-operation'), {
-    orderId: order.orderId, fuseId: originalId, executionAuthorized: false, status: 'unresolved',
+  const claimed = f.journal.recordDeliveryTimeout(orderId);
+  assert.deepEqual([claimed.job, claimed.fuseId, claimed.inventory, claimed.liability],
+    ['unresolved', fuseId, 'committed', 'delivery-timeout']);
+  assert.deepEqual(f.journal.recordDeliveryTimeout(orderId), claimed);
+  assert.equal(observe(f.journal, order).reason, 'delivery-timeout');
+  assert.deepEqual(f.journal.beginFulfillment(orderId, 'fixture-replacement-operation'), {
+    orderId, fuseId, executionAuthorized: false, status: 'unresolved',
   });
+
+  const intent = approval(order, 'delivery-timeout');
+  const pending = () => readReconciliation(f.path, { includePending: true }).pending;
+  assert.throws(() => f.journal.beginCompensation(intent), /does not match/);
+  assert.equal(f.journal.beginCompensation({ ...intent, fuseId }).executionAuthorized, true);
+  assert.deepEqual(pending(), [{ orderId, stage: 'compensation-unresolved', lotStage: 'fuse-unresolved' }]);
+  f.journal.observeCompensation(orderId, receipt(intent));
+  assert.deepEqual(pending(), [{ orderId, stage: 'fuse-unresolved' }]);
   assert.equal(f.journal.snapshot().committedUnits, 10);
-  assert.equal(f.journal.snapshot().liabilities, 0);
+
+  const delivered = f.journal.observeDelivery({
+    orderId, fuseId, receiver, beneficiary, allocationUnits: 10, eligibleHeight: 3_600,
+  });
+  assert.deepEqual([delivered.job, delivered.inventory, delivered.liability], ['delivered', 'committed', 'delivery-timeout']);
+  f.reopen();
+  assert.equal(observe(f.journal, order).reason, 'delivery-timeout');
+  assert.equal(f.journal.beginCompensation({ ...intent, fuseId }).executionAuthorized, false);
+  const report = readReconciliation(f.path);
+  assert.equal(report.stages.delivered, 1);
+  assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
+  assert.deepEqual(report.paymentLiabilities, { count: 0, amountMsat: '0' });
+});
+
+test('the first verified delivery decides whether the deadline was met', (t) => {
+  const f = checkout(t, 'lateness');
+  const buy = (name, fields) => {
+    const order = f.quote(name, fields);
+    f.journal.acceptSettlement(settle(order));
+    const fuseId = `fixture-fuse-${name}`;
+    f.journal.beginFulfillment(order.orderId, fuseId);
+    return { orderId: order.orderId, fuseId, receiver, beneficiary: order.beneficiary, allocationUnits: 10 };
+  };
+  const early = buy('lateness-early');
+  const late = buy('lateness-late', { minEligibleHeight: 3_700 });
+  const deadline = f.journal.readOrder(early.orderId).deliveryDeadlineAt;
+  f.time(deadline - 1);
+  assert.equal(f.journal.observeDelivery({ ...early, eligibleHeight: 3_700 }).liability, null);
+  assert.equal(f.journal.observeDelivery({ ...late, eligibleHeight: 3_600 }).job, 'unresolved');
+  f.time(deadline);
+  assert.throws(() => f.journal.recordDeliveryTimeout(early.orderId), /without a verified delivery/);
+  const delivered = f.journal.observeDelivery({ ...late, eligibleHeight: 3_600 });
+  assert.deepEqual([delivered.job, delivered.inventory, delivered.liability], ['delivered', 'committed', 'delivery-timeout']);
+  assert.deepEqual(f.journal.recordDeliveryTimeout(late.orderId), delivered);
+  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '5000' });
+
+  assert.deepEqual(f.journal.readReclaimTerms(late.orderId), { observedHeight: 3_600, earliestHeight: 3_700 });
+  const cancel = (height) => f.journal.beginCancellation({ ...late, cancelId: 'fixture-late-cancel', height });
+  assert.throws(() => cancel(3_699), /not eligible/);
+  assert.equal(cancel(3_700).executionAuthorized, true);
+  assert.deepEqual(readReconciliation(f.path, { includePending: true }).pending,
+    [{ orderId: late.orderId, stage: 'payment-liability', lotStage: 'cancel-unresolved' }]);
 });
 
 test('LND forward skew is bounded at 1000 ms and replay preserves the observation cutoff', (t) => {

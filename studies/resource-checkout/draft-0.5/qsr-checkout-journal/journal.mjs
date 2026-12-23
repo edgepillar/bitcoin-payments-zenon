@@ -540,16 +540,18 @@ class Journal {
     return readSnapshot(this.#db, this.#policy.inventoryUnits);
   }
 
-  #providerAccountHeld(exceptCancellationOrderId = null, exceptUnresolvedOrderId = null) {
+  // Hold the account only while an operation's outcome is unknown. A confirmed shortfall commits just its lot.
+  #providerAccountHeld(exceptCancellationOrderId = null) {
     if (!this.#policy.serializeProviderAccount) return false;
     return Boolean(this.#db.prepare(`
       SELECT 1 FROM jobs j JOIN orders o ON o.id = j.order_id
-        WHERE j.status = 'unresolved' AND o.inventory = 'committed' AND o.id IS NOT ?
+        LEFT JOIN delivery_shortfalls d ON d.order_id = o.id
+        WHERE j.status = 'unresolved' AND o.inventory = 'committed' AND d.order_id IS NULL
       UNION ALL
       SELECT 1 FROM cancellations c JOIN orders o ON o.id = c.order_id
         WHERE o.inventory = 'committed' AND o.id IS NOT ?
       LIMIT 1
-    `).get(exceptUnresolvedOrderId, exceptCancellationOrderId));
+    `).get(exceptCancellationOrderId));
   }
 
   #readProviderBudget(expectedFrontier) {
@@ -575,12 +577,10 @@ class Journal {
   #eligibleRecoveries(height) {
     return this.#db.prepare(`
       SELECT count(*) AS total FROM orders o JOIN jobs j ON j.order_id = o.id
-      LEFT JOIN shortfall_compensations p ON p.order_id = o.id
-      WHERE o.inventory = 'committed' AND (
-        j.status = 'delivered' AND j.eligible_height <= ? OR
-        p.receipt_id IS NOT NULL AND o.min_eligible_height <= ?
-      )
-    `).get(height, height).total;
+      LEFT JOIN delivery_shortfalls d ON d.order_id = o.id
+      WHERE o.inventory = 'committed' AND
+        max(COALESCE(j.eligible_height, d.eligible_height), COALESCE(o.min_eligible_height, 0)) <= ?
+    `).get(height).total;
   }
 
   #checkProviderQuoteBudget(reservedQuotes) {
@@ -849,22 +849,20 @@ class Journal {
     return order.job === 'unresolved' && payload === null && providerPlasma === null;
   }
 
+  /** Record the customer's claim at a missed deadline. Release the lot only if no Fuse can have been signed. */
   recordDeliveryTimeout(orderId) {
     return this.#write(() => {
       const order = this.#order(orderId);
       if (order.liability === 'delivery-timeout') return order;
-      const unsigned = this.#fuseNeverAuthorized(order);
-      requireCondition((order.job === 'ready' || unsigned) && order.inventory === 'committed' &&
-        order.settledAt !== null && order.liability === null,
-      'delivery timeout requires a ready job or a Fuse that provably never received signing authority');
+      requireCondition(['ready', 'unresolved'].includes(order.job) && order.liability === null,
+        'delivery timeout requires a paid order without a verified delivery or an existing claim');
       requireCondition(this.#deliveryDeadlineReached(order), 'delivery deadline has not been established or reached');
-      if (unsigned) {
-        for (const table of [fusePublication.frontier, fusePublication.preparation]) {
+      if (order.job === 'ready' || this.#fuseNeverAuthorized(order)) {
+        for (const table of [fusePublication.frontier, fusePublication.preparation, 'jobs']) {
           this.#db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
         }
+        this.#setInventory(orderId, 'released');
       }
-      this.#db.prepare('DELETE FROM jobs WHERE order_id = ?').run(orderId);
-      this.#setInventory(orderId, 'released');
       this.#db.prepare("INSERT INTO liabilities VALUES (?, 'delivery-timeout')").run(orderId);
       return this.#order(orderId);
     });
@@ -900,13 +898,12 @@ class Journal {
     fixtureId(payoutId, 'payoutId');
     return this.#write(() => {
       const order = this.#order(orderId);
-      const releasedPayment = order.inventory === 'released' && order.job === null &&
-        ['quote-expired', 'overpaid', 'delivery-timeout'].includes(order.liability) &&
-        (reason === order.liability || (reason === undefined && order.liability === 'quote-expired'));
-      const shortfall = order.liability === 'delivery-shortfall' && reason === order.liability &&
-        order.job === 'unresolved' && fuseId === order.fuseId && shortfallHeight === order.shortfallHeight &&
-        minEligibleHeight === order.minEligibleHeight;
-      requireCondition((releasedPayment || shortfall) && order.paymentId === paymentId &&
+      const { liability } = order;
+      const namesClaim = liability !== null && (reason === liability || (reason === undefined && liability === 'quote-expired'));
+      // A claim can outlive its lot. The approval must name any Fuse that the order still has.
+      const namesFuse = (fuseId ?? null) === order.fuseId && (liability !== 'delivery-shortfall' ||
+        (shortfallHeight === order.shortfallHeight && minEligibleHeight === order.minEligibleHeight));
+      requireCondition(namesClaim && namesFuse && order.paymentId === paymentId &&
         (order.paidMsat ?? order.amountMsat) === amountMsat &&
         network === fixtureProfile.network && provider === fixtureProfile.receiver,
       'compensation approval does not match the original payment liability');
@@ -1138,13 +1135,10 @@ class Journal {
   }
 
   #reclaimTerms(order) {
-    if (order.job === 'delivered') {
-      return { observedHeight: order.eligibleHeight, earliestHeight: order.eligibleHeight };
-    }
-    if (order.shortfallHeight !== undefined && this.readCompensation(order.orderId)?.payoutReceiptId) {
-      return { observedHeight: order.shortfallHeight, earliestHeight: order.minEligibleHeight };
-    }
-    return null;
+    // The lot stays committed through the quoted height, whether or not a claim on the order is still open.
+    const observedHeight = order.eligibleHeight ?? order.shortfallHeight;
+    if (observedHeight == null) return null;
+    return { observedHeight, earliestHeight: Math.max(observedHeight, order.minEligibleHeight ?? 0) };
   }
 
   readReclaimTerms(orderId) {
@@ -1186,7 +1180,10 @@ class Journal {
       const preparation = this.readFusePreparation(orderId);
       const evidence = agreement ? sourceObservation : { payloadSha256, accountFrontier };
       if (!matchesPublishedPreparation(preparation, evidence)) return order;
-      const shortfall = order.minEligibleHeight !== undefined && eligibleHeight < order.minEligibleHeight;
+      // The first verified observation decides. A missed deadline already owes the full payment, so a low
+      // eligibility height adds no second claim.
+      const late = this.#deliveryDeadlineReached(order);
+      const shortfall = !late && order.minEligibleHeight !== undefined && eligibleHeight < order.minEligibleHeight;
       if (shortfall && (!this.#policy.compensateDeliveryShortfall || !preparation?.accountFrontier)) return order;
       this.#recordObservationAgreement(orderId, 'fuse-observed', agreement);
       if (shortfall) {
@@ -1195,6 +1192,9 @@ class Journal {
       }
       this.#db.prepare("UPDATE jobs SET status = 'delivered', eligible_height = ? WHERE order_id = ?")
         .run(eligibleHeight, orderId);
+      if (late && order.liability === null) {
+        this.#db.prepare("INSERT INTO liabilities VALUES (?, 'delivery-timeout')").run(orderId);
+      }
       return this.#order(orderId);
     });
   }
@@ -1215,14 +1215,14 @@ class Journal {
       const terms = this.#reclaimTerms(order);
       requireCondition(terms !== null && order.fuseId === fuseId &&
         receiver === fixtureProfile.receiver && cancelId !== fuseId,
-      'cancellation does not match a delivered fusion or compensated shortfall');
+      'cancellation does not match a confirmed fusion');
       const existing = this.readCancellation(orderId);
       if (order.inventory === 'recovered' || existing !== null) {
         return { cancelId: existing, executionAuthorized: false, inventory: order.inventory };
       }
       requireCondition(order.inventory === 'committed' && height >= terms.earliestHeight,
         'fusion is not eligible for cancellation');
-      if (this.#providerAccountHeld(null, orderId)) {
+      if (this.#providerAccountHeld()) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, accountHeld: true };
       }
       const frontier = this.#policy.requireCancelFrontier ? normalizeFixtureAccountFrontier(accountFrontier) : null;
@@ -1288,7 +1288,7 @@ class Journal {
       const cancelPredecessor = cancelPreparation?.accountFrontier;
       if (!frontier || frontier.frontierId !== cancelId ||
           (cancelPredecessor && frontier.frontierHeight !== cancelPredecessor.frontierHeight + 1) ||
-          this.#providerAccountHeld(orderId, orderId)) return null;
+          this.#providerAccountHeld(orderId)) return null;
       if (this.#policy.requireProviderPlasma &&
           !this.#providerOperationPlasma(receivePublication, frontier, { sourceObservation: cancellationEvidence })) return null;
       requireCondition(returnId !== receiveId && ![fuseId, cancelId].includes(returnId) &&
@@ -1314,7 +1314,7 @@ class Journal {
       const order = this.#order(orderId);
       const terms = this.#reclaimTerms(order);
       requireCondition(terms !== null && order.fuseId === fuseId &&
-        receiver === fixtureProfile.receiver, 'reclaim does not match a delivered fusion or compensated shortfall');
+        receiver === fixtureProfile.receiver, 'reclaim does not match a confirmed fusion');
       if (['eligible', 'cancel-submitted', 'projected-balance'].includes(kind)) return order;
       requireCondition(kind === 'spendable-return', 'unknown reclaim observation');
       const authorizedCancelId = this.readCancellation(orderId);
@@ -1401,29 +1401,33 @@ export function reopenJournal(path, options) {
   }
 }
 
-function reconciliationStage(order) {
-  if (order.liability === 'delivery-shortfall' && order.payoutReceiptId && order.inventory === 'committed') {
-    if (order.receiveIntentId != null) return 'receive-unresolved';
-    return order.cancelId === null ? 'shortfall-stock-held' : 'cancel-unresolved';
-  }
-  if (order.payoutId) return order.payoutReceiptId === null ? 'compensation-unresolved' : 'compensated';
-  if (order.liability !== null) return 'payment-liability';
+function lotStage(order) {
   if (order.inventory !== 'committed') return order.inventory;
-  if (order.job === 'ready') return 'ready';
-  if (order.job === 'unresolved') return 'fuse-unresolved';
   if (order.receiveIntentId != null) return 'receive-unresolved';
-  if (order.job === 'delivered') return order.cancelId === null ? 'delivered' : 'cancel-unresolved';
-  return 'inconsistent';
+  if (order.cancelId !== null) return 'cancel-unresolved';
+  if (order.shortfallHeight != null) return 'shortfall-stock-held';
+  return { ready: 'ready', unresolved: 'fuse-unresolved', delivered: 'delivered' }[order.job] ?? 'inconsistent';
 }
 
-function reconciliationOrder(order, stage) {
+// An open claim comes first. A committed lot behind it is reported alongside as lotStage.
+function reconciliationStage(order) {
+  const lot = lotStage(order);
+  if (order.liability === null) return { stage: lot };
+  if (order.payoutReceiptId) return { stage: order.inventory === 'committed' ? lot : 'compensated' };
+  return {
+    stage: order.payoutId ? 'compensation-unresolved' : 'payment-liability',
+    ...(order.inventory === 'committed' ? { lotStage: lot } : {}),
+  };
+}
+
+function reconciliationOrder(order, stages) {
   for (const label of ['orderId', 'paymentId', 'beneficiary', 'fuseId', 'cancelId', 'returnId', 'receiveId',
     'approvalId', 'payoutId', 'destination', 'payoutReceiptId', 'receiveIntentId', 'returnSendId']) {
     if (Object.hasOwn(order, label) && order[label] !== null) fixtureId(order[label], label);
   }
   const { fusePublicationState, cancelPublicationState, receivePublicationState, receiveIntentId, returnSendId, ...record } = order;
   return {
-    ...orderRecord(record), stage,
+    ...orderRecord(record), ...stages,
     ...(fusePublicationState == null ? {} : { fusePublicationState }),
     ...(cancelPublicationState == null ? {} : { cancelPublicationState }),
     ...(receiveIntentId == null ? {} : { receiveIntentId, returnSendId, receivePublicationState }),
@@ -1504,8 +1508,8 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
       ORDER BY o.id
     `).iterate();
     for (const row of rows) {
-      const stage = reconciliationStage(row);
-      stages[stage] += 1;
+      const current = reconciliationStage(row);
+      stages[current.stage] += 1;
       if (row.payoutReceiptId) {
         compensatedCount += 1;
         compensatedMsat += BigInt(row.paidMsat ?? row.amountMsat);
@@ -1513,9 +1517,12 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
         outstandingCount += 1;
         outstandingMsat += BigInt(row.paidMsat ?? row.amountMsat);
       }
-      if (row.inventory === 'committed' && (row.job === 'unresolved' || row.cancelId !== null)) providerHeld = true;
-      if (includePending && pendingStages.has(stage)) pending.push({ orderId: fixtureId(row.orderId, 'orderId'), stage });
-      if (selected.has(row.orderId)) selected.set(row.orderId, reconciliationOrder(row, stage));
+      if (row.inventory === 'committed' && (row.cancelId !== null ||
+          (row.job === 'unresolved' && row.shortfallHeight == null))) providerHeld = true;
+      if (includePending && pendingStages.has(current.stage)) {
+        pending.push({ orderId: fixtureId(row.orderId, 'orderId'), ...current });
+      }
+      if (selected.has(row.orderId)) selected.set(row.orderId, reconciliationOrder(row, current));
     }
     for (const [id, order] of selected) {
       if (!order) continue;
