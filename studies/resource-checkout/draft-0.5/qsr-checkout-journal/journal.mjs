@@ -5,7 +5,8 @@ import { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixture
 import {
   matchesFixtureAnchor, normalizeFixtureAnchor,
   matchingEligibilityHeight, matchingFusionHeight, matchingReturnSend, matchingSpendableReturn,
-  normalizeFixtureObserverIds, projectFixtureAccountBlock, projectFixtureBuyerReceive, projectFixtureFusion, readFixtureObservationAgreement,
+  normalizeFixtureObserverIds, projectFixtureAccountBlock, projectFixtureBuyerReceive, projectFixtureCancellation,
+  projectFixtureFusion, readFixtureObservationAgreement,
 } from './synthetic-zenon-observations.mjs';
 import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-plasma.mjs';
 
@@ -1340,6 +1341,13 @@ class Journal {
     }
   }
 
+  // Paired observers always have to prove a contract result. A single observer may vouch for it with its anchor alone, but
+  // contract facts that it does pass along have to prove it as well.
+  #needsProof(observation) {
+    return this.#policy.observationReaders !== null ||
+      ['contract', 'entry', 'returnSend'].some((field) => observation?.[field] !== undefined);
+  }
+
   #recordObservationAgreement(orderId, step, agreement) {
     if (agreement) this.#db.prepare('INSERT INTO observation_agreements VALUES (?, ?, ?)')
       .run(orderId, step, JSON.stringify(agreement));
@@ -1377,10 +1385,10 @@ class Journal {
       if (recordedHeight !== undefined) return this.#moveFusion(order, eligibleHeight, sourceObservation);
       requireCondition(order.job === 'unresolved', 'no authorized fusion to reconcile');
       requireCondition(order.inventory === 'committed', 'the original fusion was superseded');
-      const agreement = this.#observationAgreement(sourceObservation, 'Fuse', fuseId);
-      if (this.#policy.observationReaders && (!agreement || matchingEligibilityHeight(sourceObservation, {
+      const { facts, agreement } = this.#verifiedFacts(sourceObservation, 'Fuse', fuseId, projectFixtureFusion);
+      if (this.#needsProof(sourceObservation) && matchingEligibilityHeight(facts, {
         ...fixtureFuseProfile, fuseId, beneficiary, allocationUnits,
-      }) !== eligibleHeight)) return order;
+      }) !== eligibleHeight) return order;
       const preparation = this.readFusePreparation(orderId);
       const evidence = agreement ? sourceObservation : { payloadSha256, accountFrontier };
       if (!matchesPublishedPreparation(preparation, evidence)) return order;
@@ -1437,10 +1445,9 @@ class Journal {
           !this.#providerOperationPlasma(cancelPublication, frontier, { sourceObservation }))) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, accountHeld: true };
       }
-      const agreement = this.#observationAgreement(sourceObservation, 'Fuse', fuseId);
-      if (this.#policy.observationReaders && (!agreement ||
-          matchingFusionHeight(sourceObservation, order, terms.observedHeight) !== height ||
-          !matchesPublishedPreparation(this.readFusePreparation(orderId), sourceObservation))) {
+      const { facts, agreement } = this.#verifiedFacts(sourceObservation, 'Fuse', fuseId, projectFixtureFusion);
+      if (this.#needsProof(sourceObservation) && (matchingFusionHeight(facts, order, terms.observedHeight) !== height ||
+          !matchesPublishedPreparation(this.readFusePreparation(orderId), facts))) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, observationUnverified: true };
       }
       this.#requireNewOperation(cancelId);
@@ -1485,10 +1492,10 @@ class Journal {
       const cancelPreparation = this.readCancelPreparation(orderId);
       if (order.inventory === 'recovered' || !matchesPublishedPreparation(cancelPreparation, cancellationEvidence)) return null;
       requireCondition(order.inventory === 'committed', 'fusion inventory is not committed');
-      const agreement = this.#observationAgreement(cancellationEvidence, 'CancelFuse', cancelId);
-      if (this.#policy.observationReaders) {
-        if (!agreement || cancellationEvidence.receive != null) return null;
-        const send = matchingReturnSend(cancellationEvidence, {
+      const { facts, agreement } = this.#verifiedFacts(cancellationEvidence, 'CancelFuse', cancelId, projectFixtureCancellation);
+      if (this.#needsProof(cancellationEvidence)) {
+        if (!facts || facts.receive !== undefined) return null;
+        const send = matchingReturnSend(facts, {
           ...fixtureCancelFuseProfile, fuseId, cancelId, allocationUnits,
         }, terms.earliestHeight);
         if (send?.returnId !== returnId || send.cancelHeight !== cancelHeight) return null;
@@ -1550,12 +1557,12 @@ class Journal {
         return order;
       }
       requireCondition(order.inventory === 'committed', 'fusion inventory is not committed');
-      const agreement = this.#observationAgreement(sourceObservation, 'CancelFuse', cancelId);
-      if (this.#policy.observationReaders) {
-        if (!agreement) return order;
+      const { facts, agreement } = this.#verifiedFacts(sourceObservation, 'CancelFuse', cancelId, projectFixtureCancellation);
+      if (this.#needsProof(sourceObservation)) {
+        if (!facts) return order;
         const intent = { ...fixtureCancelFuseProfile, fuseId, cancelId, allocationUnits };
-        const send = matchingReturnSend(sourceObservation, intent, terms.earliestHeight);
-        const spendable = send && matchingSpendableReturn(sourceObservation, intent, send);
+        const send = matchingReturnSend(facts, intent, terms.earliestHeight);
+        const spendable = send && matchingSpendableReturn(facts, intent, send);
         if (!spendable || spendable.returnId !== returnId || spendable.receiveId !== receiveId ||
             spendable.receiveHeight !== receiveHeight || spendable.cancelHeight !== observation.cancelHeight) return order;
       }

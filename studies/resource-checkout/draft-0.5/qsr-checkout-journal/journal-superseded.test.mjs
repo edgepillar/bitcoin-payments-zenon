@@ -143,14 +143,15 @@ function fixture(t, name, terms) {
   };
   f.beginReceive = (order, receiveId, frontier = f.view()) =>
     f.journal.beginReturnReceive({ ...order.fields, receiver, receiveId }, f.refund(order), frontier);
-  f.reclaim = (order, { id, momentumHeight: height }, own) => f.journal.observeReclaim({
-    ...order.fields, receiver, kind: 'spendable-return', receiveId: id, receiveHeight: height,
-    payloadSha256: order.signed.payloadSha256, accountFrontier: order.signed.accountFrontier,
-    receivePayloadSha256: own?.payloadSha256, receiveAccountFrontier: own?.accountFrontier,
-  }, f.refund(order, {
+  f.seen = (order, { id, momentumHeight: height }, own) => f.refund(order, {
     id, returnId: order.fields.returnId, owner, token: qsrToken, allocationUnits: lot, height, state: 'spendable',
     payloadSha256: own?.payloadSha256, accountFrontier: own?.accountFrontier,
-  })).inventory;
+  });
+  f.reclaim = (order, block, own, evidence = f.seen(order, block, own)) => f.journal.observeReclaim({
+    ...order.fields, receiver, kind: 'spendable-return', receiveId: block.id, receiveHeight: block.momentumHeight,
+    payloadSha256: order.signed.payloadSha256, accountFrontier: order.signed.accountFrontier,
+    receivePayloadSha256: own?.payloadSha256, receiveAccountFrontier: own?.accountFrontier,
+  }, evidence).inventory;
   f.receive = (order, receiveId) => {
     assert.equal(f.beginReceive(order, receiveId).executionAuthorized, true);
     const signed = f.publish('Receive', order, { ...order.fields, receiveId });
@@ -442,6 +443,40 @@ test('a clock that steps back adds no second claim to a missed delivery', (t) =>
   const { job, liability } = f.observe(order);
   assert.deepEqual([job, liability, f.journal.snapshot().liabilities], ['delivered', 'delivery-timeout', 1]);
 });
+
+for (const [name, terms] of [['evidence', guardedPolicy], ['provider-evidence', providerPolicy]]) {
+  test(`contract facts from a single observer have to prove each step (${name})`, (t) => {
+    const f = fixture(t, name, terms);
+    const order = f.start(name);
+    const { fuseId } = order;
+    order.signed = f.publish('Fuse', order, { ...order.terms, beneficiary: order.beneficiary });
+    f.extend(fuseId);
+    const rejected = { contract: { method: 'Fuse', state: 'rejected', fuseId }, entry: null };
+    const outdated = f.fusion(order);
+    f.chain.height += 1;
+    for (const facts of [f.fusion(order, eligibleHeight, rejected), f.fusion(order, eligibleHeight + 1), outdated]) {
+      assert.equal(f.observe(order, eligibleHeight, facts).job, 'unresolved');
+    }
+    assert.equal(f.observe(order).job, 'delivered');
+
+    f.chain.height = eligibleHeight;
+    const cancelId = `fixture-${name}-cancel`;
+    for (const facts of [f.fusion(order, eligibleHeight, { entry: null }), f.fusion(order, eligibleHeight + 3)]) {
+      assert.equal(f.beginCancel(order, cancelId, facts).observationUnverified, true);
+    }
+    const canceled = f.cancel(order, cancelId);
+    const refund = (fields) => ({ ...f.refund(canceled), ...fields });
+    const receiveId = `fixture-${name}-receive`;
+    const receive = (evidence) => f.journal.beginReturnReceive({ ...canceled.fields, receiver, receiveId }, evidence, f.view());
+    for (const fields of [{ returnSend: null }, { contract: { ...f.refund(canceled).contract, state: 'rejected' } },
+      { returnSend: { ...f.refund(canceled).returnSend, id: 'fixture-other-return' } }]) assert.equal(receive(refund(fields)), null);
+    assert.equal(receive(refund()).executionAuthorized, true);
+    const signed = f.publish('Receive', order, { ...canceled.fields, receiveId });
+    const block = f.extend(receiveId);
+    assert.equal(f.reclaim(canceled, block, signed, f.refund(canceled)), 'committed');
+    assert.equal(f.reclaim(canceled, block, signed), 'recovered');
+  });
+}
 
 test('an operation without a recorded account frontier cannot be superseded', (t) => {
   const f = fixture(t, 'plain', plainPolicy);

@@ -53,7 +53,7 @@ function createHistory(path, seed, terms) {
   // Odd seeds mostly finish their orders. Even seeds lose replies, move the account and miss deadlines.
   const rough = seed % 2 === 0;
   let fault = rough ? 0.2 : 0.05;
-  // An operator with a single reader may cancel without checking the Fuse again. Only the last rounds rule that out.
+  // An operator with a single observer may cancel without checking the Fuse again. Only the last rounds rule that out.
   let careless = true;
   const usually = (probability) => fault === 0 || chance(probability);
   const orders = [];
@@ -171,9 +171,9 @@ function createHistory(path, seed, terms) {
   const evidence = ({ payloadSha256, accountFrontier }) => ({ payloadSha256, accountFrontier });
   const fusion = (order, disagree) => witness('Fuse', order.fuseId, {
     ...evidence(order.fuse), contract: { method: 'Fuse', state: 'applied', fuseId: order.fuseId },
-    entry: {
+    entry: order.eligibleHeight ? {
       id: order.fuseId, owner, beneficiary: order.beneficiary, allocationUnits: lot, eligibleHeight: order.eligibleHeight,
-    },
+    } : null,
   }, disagree);
   const cancellation = ({ fuseId, cancelId, cancel, cancelHeight, returnId }, receive) => witness('CancelFuse', cancelId, {
     ...evidence(cancel), ...(receive ? { receive } : {}),
@@ -220,17 +220,18 @@ function createHistory(path, seed, terms) {
     order.moved ||= moved;
   };
   const cancel = (order) => {
-    // A single reader has to notice by itself that a rollback moved or removed the Fuse.
     const stale = order.recordedHeight !== order.eligibleHeight;
-    if (stale && !terms.observationReaders && !(careless && chance(0.8))) return order.eligibleHeight ? verify(order) : false;
+    // A single observer may vouch for the entry. Then it has to notice by itself that a rollback moved or removed the Fuse.
+    const vouched = !terms.observationReaders && chance(0.5);
+    if (stale && vouched && !(careless && chance(0.8))) return order.eligibleHeight ? verify(order) : false;
     const { earliestHeight } = journal.readReclaimTerms(order.orderId);
     if (usually(0.6)) chain.height = Math.max(chain.height, earliestHeight);
     const cancelId = id('cancel');
     const started = attempt(() => journal.beginCancellation({ ...base(order), receiver, cancelId, height: chain.height },
-      { ...guarded(), sourceObservation: order.eligibleHeight ? fusion(order) : undefined }));
+      { ...guarded(), sourceObservation: vouched ? view() : fusion(order) }));
     if (!started?.executionAuthorized) return undefined;
     assert.ok(chain.height >= earliestHeight && chain.height >= (order.minEligibleHeight ?? 0));
-    assert.ok(!stale || !terms.observationReaders, 'paired observers let a cancellation through that the contract rejects');
+    assert.ok(!stale || vouched, 'proven facts let a cancellation through that the contract rejects');
     Object.assign(order, { cancelId, cancelSlot: chain.frontierHeight + 1, movedPast: undefined });
     order.cancelTerms = { ...base(order), cancelId, eligibleHeight: earliestHeight, plasmaContract, qsrToken };
     if (chance(fault)) return undefined;

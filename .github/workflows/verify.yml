@@ -78,7 +78,7 @@ jobs:
             guards-{admission,signing,reclaim,returns} \
             superseded-{fuse,cancel,receive,provider-receive,paired,paired-cancel,plain} \
             superseded-{moved,moved-shortfall,removed,excess,reopened,reopened-paired,behind,replaced-frontier} \
-            superseded-{rejected,rejected-fuse,rejected-other,outdated,outdated-receive,early,historical,clock} \
+            superseded-{rejected,rejected-fuse,rejected-other,outdated,outdated-receive,early,historical,clock,evidence,provider-evidence} \
             replicas history-{1..16}; do
             : > "$scratch/$file.sqlite"
             : > "$scratch/$file.sqlite-journal"

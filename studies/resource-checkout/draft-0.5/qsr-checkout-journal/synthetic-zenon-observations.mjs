@@ -88,7 +88,8 @@ export function projectFixtureFusion(observation, fuseId, anchor) {
   });
 }
 
-function normalizeCancellation(observation, cancelId, anchor) {
+/** Project one applied CancelFuse, its refund send and an optional receive at the current anchor. */
+export function projectFixtureCancellation(observation, cancelId, anchor) {
   if (!matchesFixtureAnchor(observation, anchor)) return null;
   const { fuseId } = observation.contract ?? {};
   const { allocationUnits } = observation.returnSend ?? {};
@@ -170,7 +171,7 @@ export function normalizeFixtureObserverIds(ids) {
 // those facts is only an ordinary observation. The journal checks its own anchor.
 const agreements = new WeakMap();
 const projections = new Map([
-  ['Fuse', projectFixtureFusion], ['CancelFuse', normalizeCancellation], ['BuyerReceive', projectFixtureBuyerReceive],
+  ['Fuse', projectFixtureFusion], ['CancelFuse', projectFixtureCancellation], ['BuyerReceive', projectFixtureBuyerReceive],
   ['AccountBlock', projectFixtureAccountBlock],
 ]);
 
