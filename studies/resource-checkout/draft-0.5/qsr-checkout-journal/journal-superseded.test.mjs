@@ -25,13 +25,16 @@ const providerPolicy = { ...guardedPolicy, requireProviderPlasma: true };
 function fixture(t, name, terms) {
   const path = join(scratch, `superseded-${name}.sqlite`);
   const chain = { branch: '', height: 10, frontierId: 'fixture-frontier', frontierHeight: 5 };
-  const f = { path, chain, now: 10_000, price: 1_000 };
+  const f = { path, chain, now: 10_000, price: 1_000, plasma: 5_000_000 };
   f.view = () => ({
     ...chain, chainId, owner, anchorId: `fixture-anchor-${chain.branch}${chain.height}`, momentumVersion: 2,
-    nextFusionPrice: f.price, availablePlasma: 5_000_000,
+    nextFusionPrice: f.price, availablePlasma: f.plasma,
   });
+  // The next reads may still come from a node that lags behind.
+  f.anchors = [];
   const readFixtureAnchor = () => {
     if (f.anchorMissing) throw new Error('no anchor');
+    if (f.anchors.length > 0) return f.anchors.shift();
     const anchor = f.view();
     if (f.drifting) chain.height += 1;
     return anchor;
@@ -47,8 +50,12 @@ function fixture(t, name, terms) {
     if (previousVersion) {
       const legacy = new DatabaseSync(path);
       if (previousVersion < 16) legacy.exec('DROP TABLE superseded_operations;');
-      legacy.exec(`DROP TABLE settlement_approvals; DROP TABLE canceled_invoices; DROP TABLE failed_payouts;
-        ${['fuse', 'cancel', 'receive'].map((step) => `ALTER TABLE ${step}_frontiers DROP COLUMN planned_price;`).join(' ')}
+      if (previousVersion < 24) {
+        legacy.exec(`DROP TABLE settlement_approvals; DROP TABLE canceled_invoices; DROP TABLE failed_payouts;
+          ${['fuse', 'cancel', 'receive'].map((step) => `ALTER TABLE ${step}_frontiers DROP COLUMN planned_price;`).join(' ')}`);
+      }
+      // Before v26 the first sight of a return freed its lot.
+      legacy.exec(`UPDATE orders SET inventory = 'recovered' WHERE id IN (SELECT order_id FROM returns);
         PRAGMA user_version = ${previousVersion};`);
       legacy.close();
       const { schemaVersion, order } = readReconciliation(path, { orderId });
@@ -98,18 +105,24 @@ function fixture(t, name, terms) {
     return signed;
   };
   f.pay = (name, { excessMsat = 0, minEligibleHeight } = {}) => {
+    // Every Fuse after the quote meets the promised height, unless a rollback takes the chain back below the quote.
+    const { height } = chain;
+    if (minEligibleHeight) chain.height = Math.max(height, minEligibleHeight - 3_600);
     const quote = f.journal.quote({
       orderId: `fixture-order-${name}`, beneficiary: `fixture-beneficiary-${name}`, paymentId: `fixture-payment-${name}`,
       minEligibleHeight,
     });
+    chain.height = height;
     return f.journal.acceptSettlement({
       paymentId: quote.paymentId, network, receiver, amountMsat: quote.amountMsat + excessMsat, settledAt: quote.createdAt,
     });
   };
+  f.begin = (order, fuseId = `${order.orderId}-fuse`, accountFrontier = f.view()) =>
+    f.journal.beginFulfillment(order.orderId, fuseId, { ...f.guarded(), accountFrontier }).status;
   f.start = (name, options) => {
     const order = f.pay(name, options);
     const fuseId = `fixture-fuse-${name}`;
-    assert.equal(f.journal.beginFulfillment(order.orderId, fuseId, f.guarded()).executionAuthorized, true);
+    assert.equal(f.begin(order, fuseId), 'unresolved');
     return { ...order, fuseId, terms: { orderId: order.orderId, fuseId, chainId, owner, allocationUnits: lot } };
   };
   f.observe = (order, height = eligibleHeight, facts = f.fusion(order, height)) => f.journal.observeDelivery({
@@ -149,15 +162,25 @@ function fixture(t, name, terms) {
     id, returnId: order.fields.returnId, owner, token: qsrToken, allocationUnits: lot, height, state: 'spendable',
     payloadSha256: own?.payloadSha256, accountFrontier: own?.accountFrontier,
   });
-  f.reclaim = (order, block, own, evidence = f.seen(order, block, own)) => f.journal.observeReclaim({
-    ...order.fields, receiver, kind: 'spendable-return', receiveId: block.id, receiveHeight: block.momentumHeight,
-    payloadSha256: order.signed.payloadSha256, accountFrontier: order.signed.accountFrontier,
-    receivePayloadSha256: own?.payloadSha256, receiveAccountFrontier: own?.accountFrontier,
-  }, evidence).inventory;
+  // A recorded return is 'returned' until it is final. The lot stays 'committed' while the evidence is refused.
+  f.reclaim = (order, block, own, evidence = f.seen(order, block, own)) => {
+    const { inventory, receiveId } = f.journal.observeReclaim({
+      ...order.fields, receiver, kind: 'spendable-return', receiveId: block.id, receiveHeight: block.momentumHeight,
+      payloadSha256: order.signed.payloadSha256, accountFrontier: order.signed.accountFrontier,
+      receivePayloadSha256: own?.payloadSha256, receiveAccountFrontier: own?.accountFrontier,
+    }, evidence);
+    return inventory === 'committed' && receiveId === block.id ? 'returned' : inventory;
+  };
   f.receive = (order, receiveId) => {
     assert.equal(f.beginReceive(order, receiveId).executionAuthorized, true);
     const signed = f.publish('Receive', order, { ...order.fields, receiveId });
-    return f.reclaim(order, f.extend(receiveId), signed);
+    const block = f.extend(receiveId);
+    assert.equal(f.reclaim(order, block, signed), 'returned');
+    return { block, signed };
+  };
+  f.finish = (order, { block, signed }) => {
+    chain.height = Math.max(chain.height, block.momentumHeight + depth);
+    return f.reclaim(order, block, signed);
   };
   return f;
 }
@@ -172,7 +195,7 @@ test('a Fuse whose account height holds another deep block frees its lot and the
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(15, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 25);
+  assert.equal(readReconciliation(f.path).schemaVersion, 27);
 
   f.chain.height = block.momentumHeight + depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /missed delivery deadline/);
@@ -201,6 +224,7 @@ test('a Fuse whose account height holds another deep block frees its lot and the
   f.chain.height += 5;
   assert.deepEqual(f.supersede(order, 'Fuse', f.see(block)), record);
   assert.throws(() => f.supersede(order, 'Fuse', f.see({ ...block, id: 'fixture-other-block' })), /conflicts/);
+  assert.throws(() => f.supersede(order, 'Fuse', f.see({ ...block, accountHeight: block.accountHeight + 1 })), /no open operation/);
   const report = readReconciliation(f.path, { orderId });
   assert.deepEqual([report.order.job, report.order.inventory, report.order.liability], ['unresolved', 'released', 'delivery-timeout']);
   assert.deepEqual(report.order.supersededOperations, [record]);
@@ -227,7 +251,7 @@ test('a superseded cancellation starts again under a new identity and recovers t
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeCancelPublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(14, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 24);
+  assert.equal(readReconciliation(f.path).schemaVersion, 26);
   f.chain.height += depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /no open operation/);
   assert.equal(f.supersede(order, 'CancelFuse', f.see(block)).operationId, first);
@@ -237,6 +261,8 @@ test('a superseded cancellation starts again under a new identity and recovers t
   const second = 'fixture-second-cancel';
   assert.throws(() => f.beginCancel(order, first), /already superseded/);
   assert.equal(f.beginCancel(order, second).executionAuthorized, true);
+  // The delivery deadline binds only the Fuse.
+  f.now = order.deliveryDeadlineAt;
   assert.equal(f.journal.checkCancelSigningFrontier(orderId, second, f.view()), true);
   const reused = f.sign('Cancel', order, f.cancelFields(order, second), signed.payload);
   assert.equal(f.journal.authorizeCancelPublication(orderId, reused, f.view()), null);
@@ -244,7 +270,8 @@ test('a superseded cancellation starts again under a new identity and recovers t
   assert.equal(f.journal.authorizeCancelPublication(orderId, fresh, f.view()).publicationAuthorized, true);
   const { momentumHeight: cancelHeight } = f.extend(second);
   const fields = { ...f.cancelFields(order, second), returnId: 'fixture-second-return', cancelHeight };
-  assert.equal(f.receive({ ...order, signed: fresh, fields }, 'fixture-second-receive'), 'recovered');
+  const canceled = { ...order, signed: fresh, fields };
+  assert.equal(f.finish(canceled, f.receive(canceled, 'fixture-second-receive')), 'recovered');
   assert.equal(f.journal.snapshot().availableUnits, lot);
 });
 
@@ -265,7 +292,7 @@ for (const [name, terms] of [['provider-receive', providerPolicy], ['receive', g
     assert.equal(f.supersede(order, 'Receive', f.see(next)).operationId, 'fixture-receive-a1');
     assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'held' });
     assert.throws(() => f.beginReceive(order, 'fixture-receive-a1'), /already superseded/);
-    assert.equal(f.receive(order, 'fixture-receive-a2'), 'recovered');
+    assert.equal(f.finish(order, f.receive(order, 'fixture-receive-a2')), 'recovered');
 
     const adopted = f.cancel(f.deliver('receive-b'), 'fixture-cancel-b');
     const automatic = f.extend('fixture-automatic-receive');
@@ -280,7 +307,7 @@ for (const [name, terms] of [['provider-receive', providerPolicy], ['receive', g
     assert.equal(f.reclaim(adopted, automatic), 'recovered');
     const later = f.extend('fixture-later-block');
     f.chain.height += depth;
-    assert.throws(() => f.supersede(adopted, 'Receive', f.see(later)), /no open operation/);
+    assert.equal(f.supersede(adopted, 'Receive', f.see(later)), null);
     assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'idle' });
     assert.equal(f.journal.snapshot().availableUnits, lot);
   });
@@ -364,41 +391,73 @@ test('a rejected Fuse stays open because its refund still has to be received', (
   assert.equal(other.journal.readOrder(lost.orderId).inventory, 'released');
 });
 
-test('no operation starts on an account frontier below a recorded final block', (t) => {
-  const f = fixture(t, 'outdated', { ...guardedPolicy, inventoryUnits: 2 * lot });
+test('no operation starts on an account frontier below a recorded block', (t) => {
+  const f = fixture(t, 'outdated', { ...guardedPolicy, inventoryUnits: 3 * lot, compensateDeliveryShortfall: true });
+  const next = f.pay('outdated-next');
+  const cancel = (order, cancelId, accountFrontier) => f.journal.beginCancellation(
+    { ...order.terms, receiver, cancelId, height: f.chain.height },
+    { ...f.guarded(), accountFrontier, sourceObservation: f.fusion(order) });
+  // A node that lags behind still shows the frontier before each recorded block.
   const order = f.deliver('outdated');
-  const outdated = f.guarded();
-  assert.equal(f.beginCancel(order, 'fixture-outdated-first').executionAuthorized, true);
+  assert.equal(f.begin(next, 'fixture-outdated-fuse', order.before), 'frontier-unobserved');
+  assert.equal(cancel(order, 'fixture-outdated-cancel', order.before).frontierUnobserved, true);
+  const short = f.confirm('outdated-short', { minEligibleHeight: eligibleHeight + 1 });
+  assert.equal(short.liability, 'delivery-shortfall');
+  assert.equal(f.begin(next, 'fixture-outdated-fuse', short.before), 'frontier-unobserved');
+
+  const canceled = f.cancel(order, 'fixture-outdated-cancel');
+  const refunded = f.view();
+  f.receive(canceled, 'fixture-outdated-receive');
+  assert.equal(f.begin(next, 'fixture-outdated-fuse', refunded), 'frontier-unobserved');
+
+  const outdated = f.view();
+  assert.equal(f.beginCancel(short, 'fixture-superseded-cancel').executionAuthorized, true);
   const block = f.extend('fixture-foreign-block');
   f.chain.height += depth;
-  f.supersede(order, 'CancelFuse', f.see(block));
-  const cancel = (options) => f.journal.beginCancellation(
-    { ...order.terms, receiver, cancelId: 'fixture-outdated-second', height: f.chain.height },
-    { ...options, sourceObservation: f.fusion(order) });
-  assert.equal(cancel(outdated).frontierUnobserved, true);
-  const next = f.pay('outdated-next');
-  const start = (options) => f.journal.beginFulfillment(next.orderId, 'fixture-outdated-fuse', options).status;
-  assert.equal(start(outdated), 'frontier-unobserved');
-  assert.equal(cancel(f.guarded()).executionAuthorized, true);
+  f.supersede(short, 'CancelFuse', f.see(block));
+  assert.equal(f.begin(next, 'fixture-outdated-fuse', outdated), 'frontier-unobserved');
+  assert.equal(cancel(short, 'fixture-next-cancel', outdated).frontierUnobserved, true);
+  assert.equal(cancel(short, 'fixture-next-cancel', f.view()).executionAuthorized, true);
 });
 
-test('a receive does not start on a view below a final block that another order recorded', (t) => {
+test('after a rollback the recorded block keeps its account height until another block takes it', (t) => {
+  const f = fixture(t, 'kept-height', { ...providerPolicy, inventoryUnits: 3 * lot });
+  const order = f.confirm('kept-height');
+  const next = f.pay('kept-height-next');
+  f.rollBack(order.before);
+  const publish = () => f.journal.authorizeFusePublication(order.orderId, order.signed, f.view()).publicationAuthorized;
+  assert.deepEqual([f.begin(next), publish()], ['frontier-unobserved', true]);
+  assert.throws(() => f.pay('kept-height-late'), /out of date/);
+  f.rollBack(order.before);
+  f.extend('fixture-foreign-block');
+  assert.equal(f.pay('kept-height-late').job, 'ready');
+  assert.deepEqual([publish(), f.begin(next)], [false, 'unresolved']);
+
+  // Before v26 the next order could begin on the lower frontier. The upgraded journal still does not sign its block.
+  f.rollBack(order.before);
+  const legacy = new DatabaseSync(f.path);
+  legacy.prepare('UPDATE fuse_frontiers SET frontier_id = ?, frontier_height = ? WHERE order_id = ?')
+    .run(f.chain.frontierId, f.chain.frontierHeight, next.orderId);
+  legacy.close();
+  const sign = () => f.journal.checkFuseSigningFrontier(next.orderId, `${next.orderId}-fuse`, f.view());
+  assert.deepEqual([sign(), publish()], [false, true]);
+  assert.equal(f.journal.readFusePreparation(next.orderId).publicationState, 'pending');
+});
+
+test('a receive does not start on the account height of a recorded block of another order', (t) => {
   const f = fixture(t, 'outdated-receive', { ...guardedPolicy, inventoryUnits: 2 * lot });
-  const first = f.deliver('outdated-a');
-  const base = f.view();
-  f.extend('fixture-lost-block');
-  const second = f.confirm('outdated-b');
-  // The rollback removes two blocks. The cancellation takes the first free height, and another wallet the next one.
-  f.rollBack(base);
-  const order = f.cancel(first, 'fixture-outdated-cancel');
-  const behind = f.view();
+  const order = f.cancel(f.deliver('outdated-a'), 'fixture-outdated-cancel');
+  const refunded = f.view();
+  f.receive(order, 'fixture-lost-receive');
+  f.confirm('outdated-b');
+  // The rollback removes the receive and the Fuse behind it. Another wallet takes the height of the receive.
+  f.rollBack(refunded);
   const block = f.extend('fixture-other-wallet-block');
   f.chain.height += depth;
-  f.now = second.deliveryDeadlineAt;
-  f.supersede(second, 'Fuse', f.see(block));
-  assert.equal(f.beginReceive(order, 'fixture-outdated-receive', behind), null);
   f.supersede(order, 'Receive', f.see(block));
-  assert.equal(f.beginReceive(order, 'fixture-outdated-receive').executionAuthorized, true);
+  assert.equal(f.beginReceive(order, 'fixture-next-receive'), null);
+  f.extend('fixture-next-block');
+  assert.equal(f.beginReceive(order, 'fixture-next-receive').executionAuthorized, true);
 });
 
 test('a cancellation is neither signed nor published while the chain is below its reclaim height', (t) => {
@@ -432,6 +491,24 @@ test('a settlement without a recorded deadline can still close a dead Fuse', (t)
   const { inventory, liability } = f.journal.readOrder(order.orderId);
   assert.deepEqual([inventory, liability], ['released', 'delivery-timeout']);
   assert.equal(f.approve(order, 'delivery-timeout', order.amountMsat), true);
+});
+
+test('a settlement without a recorded deadline is claimed at once when its Fuse falls short', (t) => {
+  for (const [name, compensateDeliveryShortfall, claim, job] of [
+    ['historical-short', false, 'delivery-timeout', 'delivered'], ['historical-shortfall', true, 'delivery-shortfall', 'unresolved'],
+  ]) {
+    const f = fixture(t, name, { ...guardedPolicy, compensateDeliveryShortfall });
+    const order = f.start(name, { minEligibleHeight: eligibleHeight + 1 });
+    const legacy = new DatabaseSync(f.path);
+    legacy.exec('UPDATE settlements SET observed_at = NULL, paid_msat = NULL;');
+    legacy.close();
+    order.signed = f.publish('Fuse', order, { ...order.terms, beneficiary: order.beneficiary, minEligibleHeight: order.minEligibleHeight });
+    f.extend(order.fuseId);
+    const recorded = f.observe(order);
+    assert.deepEqual([recorded.liability, recorded.job, recorded.inventory], [claim, job, 'committed']);
+    assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'idle' });
+    assert.equal(f.journal.readReclaimTerms(order.orderId).earliestHeight, eligibleHeight + 1);
+  }
 });
 
 test('a clock that steps back adds no second claim to a missed delivery', (t) => {
@@ -493,7 +570,7 @@ test('a recovery block that was never cleared for signing can be replaced', (t) 
   assert.equal(f.journal.readReceivePreparation(orderId).plannedPlasma.price, 1_100);
   const own = f.publish('Receive', order, { ...canceled.fields, receiveId: 'fixture-second-receive' });
   assert.equal(receive(canceled, 'fixture-third-receive', { replaces: 'fixture-second-receive' }), false);
-  assert.equal(f.reclaim(canceled, f.extend('fixture-second-receive'), own), 'recovered');
+  assert.equal(f.reclaim(canceled, f.extend('fixture-second-receive'), own), 'returned');
 });
 
 for (const [name, terms] of [['evidence', guardedPolicy], ['provider-evidence', providerPolicy]]) {
@@ -527,7 +604,7 @@ for (const [name, terms] of [['evidence', guardedPolicy], ['provider-evidence', 
     const signed = f.publish('Receive', order, { ...canceled.fields, receiveId });
     const block = f.extend(receiveId);
     assert.equal(f.reclaim(canceled, block, signed, f.refund(canceled)), 'committed');
-    assert.equal(f.reclaim(canceled, block, signed), 'recovered');
+    assert.equal(f.reclaim(canceled, block, signed), 'returned');
   });
 }
 
@@ -643,33 +720,131 @@ test('an excess is paid out only for a final Fuse and otherwise becomes part of 
   assert.equal(f.journal.readOrder(early.orderId).job, 'delivered');
 });
 
+test('a return frees the account at first sight and its lot once no rollback can remove it', (t) => {
+  const f = fixture(t, 'returned', { ...providerPolicy, inventoryUnits: 2 * lot });
+  const next = f.pay('returned-next');
+  const order = f.cancel(f.deliver('returned'), 'fixture-returned-cancel');
+  const refunded = f.view();
+  const { block, signed } = f.receive(order, 'fixture-returned-receive');
+  const report = () => readReconciliation(f.path, { orderId: order.orderId, includePending: true });
+  const { pending, providerAccount, inventory, stages } = report();
+  assert.deepEqual(pending[0], { orderId: order.orderId, stage: 'returned', finalHeight: block.momentumHeight + depth });
+  assert.deepEqual([providerAccount.status, inventory.committedUnits, stages.returned], ['idle', 2 * lot, 1]);
+
+  // A rollback confirms the receive again. The new height counts.
+  f.rollBack(refunded);
+  f.chain.height += 3;
+  const moved = f.extend('fixture-returned-receive');
+  f.chain.height = moved.momentumHeight + depth - 1;
+  assert.equal(f.reclaim(order, moved, signed), 'returned');
+  assert.equal(report().order.receiveHeight, moved.momentumHeight);
+  // An upgrade takes back a lot that an older version freed too early. It needs the current height to tell.
+  f.anchorMissing = true;
+  assert.throws(() => f.reopen(25, order.orderId), /needs the current height/);
+  f.anchorMissing = false;
+  assert.deepEqual([report().schemaVersion, report().inventory.committedUnits], [25, lot]);
+  f.reopen();
+  assert.deepEqual([report().schemaVersion, report().order.stage, report().inventory.committedUnits], [27, 'returned', 2 * lot]);
+  // The lot needs no more Plasma for its recovery, so the next Fuse may use what is left.
+  f.plasma = 52_500;
+  assert.equal(f.begin(next), 'unresolved');
+  // The depth counts at the anchor of the observation, not at the height that another node reports.
+  const earlier = f.view();
+  const facts = f.seen(order, moved, signed);
+  f.anchors = [facts, facts];
+  f.chain.height += 1;
+  assert.equal(f.reclaim(order, moved, signed, facts), 'returned');
+  assert.equal(f.reclaim(order, moved, signed, earlier), 'returned');
+  f.anchorMissing = true;
+  assert.equal(f.reclaim(order, moved, signed, f.view()), 'returned');
+  f.anchorMissing = false;
+  assert.equal(f.reclaim(order, moved, signed), 'recovered');
+  assert.throws(() => f.reclaim(order, { ...moved, momentumHeight: moved.momentumHeight + 1 }, signed), /conflicts with the stored/);
+  f.reopen(25, order.orderId);
+  assert.deepEqual([report().schemaVersion, report().inventory.committedUnits], [27, lot]);
+});
+
 for (const [name, extra] of [['reopened', {}], ['reopened-paired', { observationReaders: observerIds }]]) {
-  test(`a receive that a rollback removed takes its lot back until the new refund arrives (${name})`, (t) => {
+  test(`a receive that a rollback removed starts again for the new refund (${name})`, (t) => {
     const f = fixture(t, name, { ...providerPolicy, inventoryUnits: 2 * lot, ...extra });
     const order = f.cancel(f.deliver('reopened'), 'fixture-reopened-cancel');
     const { orderId, fields } = order;
     const refunded = f.view();
-    assert.equal(f.receive(order, 'fixture-first-receive'), 'recovered');
-    const receiveHeight = f.chain.height;
+    const { block: lost } = f.receive(order, 'fixture-first-receive');
     // The cancellation is confirmed again. Its refund is a new block, so the recorded receive can never return.
     f.rollBack(refunded);
+    const block = f.extend('fixture-foreign-block');
     const next = f.start('reopened-next');
     next.signed = f.publish('Fuse', next, { ...next.terms, beneficiary: next.beneficiary });
-    const block = f.extend(next.fuseId);
+    f.extend(next.fuseId);
     f.chain.height += depth;
     const proof = () => f.agree('AccountBlock', block.id, { block });
     assert.throws(() => f.supersede(order, 'Receive', proof()), /account held/);
     f.observe(next);
     assert.throws(() => f.supersede(order, 'CancelFuse', proof()), /no open operation/);
     const record = f.supersede(order, 'Receive', proof());
-    assert.deepEqual([record.operationId, record.removed], ['fixture-first-receive', { returnId: fields.returnId, receiveHeight }]);
-    assert.deepEqual([f.journal.readOrder(orderId).inventory, f.journal.snapshot().availableUnits], ['committed', 0]);
+    assert.deepEqual([record.operationId, record.removed],
+      ['fixture-first-receive', { returnId: fields.returnId, receiveHeight: lost.momentumHeight }]);
+    assert.deepEqual([f.journal.readOrder(orderId).returnId, f.journal.snapshot().availableUnits], [null, 0]);
     assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'held' });
 
-    Object.assign(fields, { returnId: 'fixture-new-return', cancelHeight: receiveHeight });
+    Object.assign(fields, { returnId: 'fixture-new-return', cancelHeight: refunded.height + 1 });
     assert.throws(() => f.beginReceive(order, 'fixture-first-receive'), /already superseded/);
-    assert.equal(f.receive(order, 'fixture-second-receive'), 'recovered');
+    const behind = f.view();
+    assert.equal(f.finish(order, f.receive(order, 'fixture-second-receive')), 'recovered');
     assert.deepEqual([f.journal.readOrder(orderId).returnId, f.journal.snapshot().availableUnits], ['fixture-new-return', lot]);
+
+    // The node had followed a losing branch for longer than 30 momentums. Proof undoes even a final return.
+    f.rollBack(behind);
+    const taken = f.extend('fixture-next-foreign-block');
+    f.chain.height += depth;
+    assert.equal(f.supersede(order, 'Receive', f.agree('AccountBlock', taken.id, { block: taken })).operationId, 'fixture-second-receive');
+    assert.deepEqual([f.journal.readOrder(orderId).inventory, f.journal.snapshot().availableUnits], ['committed', 0]);
+  });
+}
+
+test('a rollback can undo a return that another wallet received', (t) => {
+  // Without receive authority the journal records the receive of any wallet, so only the cancellation can be closed.
+  const f = fixture(t, 'unattended', { ...guardedPolicy, requireReturnReceive: false, inventoryUnits: 2 * lot });
+  const delivered = f.deliver('unattended');
+  const before = f.view();
+  const order = f.cancel(delivered, 'fixture-lost-cancel');
+  const lost = f.extend('fixture-lost-receive');
+  assert.equal(f.reclaim(order, lost), 'returned');
+  f.rollBack(before);
+  assert.equal(f.begin(f.pay('unattended-next')), 'frontier-unobserved');
+  const block = f.extend('fixture-foreign-block');
+  f.chain.height += depth;
+  assert.throws(() => f.supersede(order, 'Receive', f.see(block)), /no open operation/);
+  const record = f.supersede(order, 'CancelFuse', f.see(block));
+  assert.deepEqual(record.removed, { returnId: order.fields.returnId, receiveHeight: lost.momentumHeight });
+  assert.equal(f.journal.readOrder(order.orderId).returnId, null);
+  assert.equal(f.beginCancel(delivered, 'fixture-next-cancel').executionAuthorized, true);
+
+});
+
+for (const [name, extra] of [['adopted', {}], ['adopted-paired', { observationReaders: observerIds }]]) {
+  test(`the journal receives a refund itself after a rollback removed the receive of another wallet (${name})`, (t) => {
+    const f = fixture(t, name, { ...providerPolicy, ...extra });
+    const order = f.cancel(f.deliver(name), `fixture-${name}-cancel`);
+    const foreign = f.extend('fixture-foreign-block');
+    f.chain.height += depth;
+    f.supersede(order, 'Receive', f.agree('AccountBlock', foreign.id, { block: foreign }));
+    const refunded = f.view();
+    // The receive that the chain has now replaces the recorded one.
+    for (const receiveId of ['fixture-first-wallet-receive', 'fixture-second-wallet-receive']) {
+      assert.equal(f.reclaim(order, f.extend(receiveId)), 'returned');
+      f.rollBack(refunded);
+    }
+    const receive = (evidence) => f.journal.beginReturnReceive({ ...order.fields, receiver, receiveId: 'fixture-own-receive' },
+      evidence, f.view(), { plasmaPrice: f.price });
+    // An observer that only vouches for the refund does not outweigh the recorded return.
+    const { payloadSha256, accountFrontier } = order.signed;
+    assert.equal(receive({ ...f.view(), payloadSha256, accountFrontier }), null);
+    assert.equal(f.journal.readOrder(order.orderId).receiveId, 'fixture-second-wallet-receive');
+    assert.equal(receive(f.refund(order)).executionAuthorized, true);
+    assert.equal(f.journal.readOrder(order.orderId).returnId, null);
+    assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'held' });
   });
 }
 

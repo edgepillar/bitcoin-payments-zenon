@@ -24,7 +24,7 @@ const quote = (label) => {
   const orderId = 'fixture-provider-vm-replay-' + label;
   return {
     orderId, beneficiary: 'fixture-native-beneficiary', paymentId: lndFixturePaymentId(hash(orderId)),
-    minEligibleHeight: native.eligibility,
+    minEligibleHeight: fuse.before.height + 3_600,
   };
 };
 

@@ -12,16 +12,17 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-const schemaVersion = 24;
-const providerPlasmaSchemaVersion = 25;
+// Since v26 a recorded return keeps its lot committed until it is final.
+const schemaVersion = 26;
+const providerPlasmaSchemaVersion = 27;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
 const providerPriceScale = 1_000n;
 // A go-zenon node refuses to roll back more than 30 momentums, so a block this deep is final.
 const finalDepth = 30;
-// The contract keeps a fusion for 3,600 momentums. A quote may promise at most one more hour, or no Fuse could meet it.
-const longestFusionPromise = 3_600 + 360;
+// The contract keeps a fusion for 3,600 momentums after it was confirmed, so any Fuse after the quote meets this promise.
+const longestFusionPromise = 3_600;
 const fixturePayloadLimit = 4096;
 const minimumHeightColumn = 'min_eligible_height INTEGER CHECK (min_eligible_height > 0)';
 const cancellationSchema = `
@@ -494,9 +495,20 @@ function readSnapshot(db, inventoryUnits, hasShortfalls = true) {
   };
 }
 
-function upgradeJournal(db) {
+// The current anchor, or null while none can be read.
+function readAnchor(readFixtureAnchor) {
+  try {
+    return normalizeFixtureAnchor(readFixtureAnchor());
+  } catch {
+    return null;
+  }
+}
+
+function upgradeJournal(db, readFixtureAnchor) {
   const readVersion = db.prepare('PRAGMA user_version');
   if (readVersion.get().user_version >= schemaVersion) return;
+  const anchor = readFixtureAnchor && readAnchor(readFixtureAnchor);
+  requireCondition(anchor !== null, 'an older journal needs the current height to upgrade');
   db.exec('BEGIN IMMEDIATE');
   const version = readVersion.get().user_version;
   requireCondition(supportedVersion(version), 'unexpected database schema version');
@@ -537,21 +549,26 @@ function upgradeJournal(db) {
     `);
   }
   if (version < 22) db.exec(failedPayoutSchema);
-  if (version < schemaVersion) {
+  if (version < 24) {
     // Older versions than these create the tables above, with the column.
     const existing = publications.filter((_, index) => version >= 6 + index).map(({ frontier }) => frontier);
-    db.exec(`
-      ${existing.map((frontier) => `ALTER TABLE ${frontier} ADD COLUMN ${plannedPriceColumn};`).join(' ')}
-      PRAGMA user_version = ${accountsProviderPlasma(version) ? providerPlasmaSchemaVersion : schemaVersion};
-    `);
+    db.exec(existing.map((frontier) => `ALTER TABLE ${frontier} ADD COLUMN ${plannedPriceColumn};`).join(' '));
   }
-  db.exec('COMMIT;');
+  if (version < 26 && anchor) {
+    // These versions freed a lot at the first sight of its return. It is committed again until that return is final.
+    db.prepare(`
+      UPDATE orders SET inventory = 'committed' WHERE inventory = 'recovered' AND id IN
+        (SELECT r.order_id FROM returns r JOIN cancellations c ON c.order_id = r.order_id WHERE r.receive_height > ?)
+    `).run(anchor.height - finalDepth);
+  }
+  db.exec(`PRAGMA user_version = ${accountsProviderPlasma(version) ? providerPlasmaSchemaVersion : schemaVersion}; COMMIT;`);
 }
 
 // The caller supplies observations from fixtures. This API has no transport or
 // payment-verification layer. A transaction result is returned only after commit.
 class Journal {
   #db;
+  #version;
   #policy;
   #clock;
   #readFixtureAnchor;
@@ -568,6 +585,8 @@ class Journal {
     requireCondition([readFixtureAccountFrontier, readFixtureProviderPlasma]
       .every((reader) => reader === undefined || typeof reader === 'function'), 'Invalid provider Plasma readers');
     const { observationReaders } = policy;
+    requireCondition(readFixtureAnchor !== undefined || !(policy.requireFuseFrontier || policy.requireCancelFrontier || observationReaders),
+      'A guarded or paired journal needs an anchor reader');
     let pairedReads = [];
     if (taskPriceReaders !== undefined) {
       const ids = normalizeFixtureObserverIds(Array.isArray(taskPriceReaders) && taskPriceReaders.map((reader) => reader?.id));
@@ -578,6 +597,7 @@ class Journal {
         'Two distinct task Plasma reader callbacks are required');
     }
     this.#db = db;
+    this.#version = policy.requireProviderPlasma ? providerPlasmaSchemaVersion : schemaVersion;
     this.#policy = policy;
     this.#clock = clock;
     this.#readFixtureAnchor = readFixtureAnchor;
@@ -597,6 +617,9 @@ class Journal {
     db.exec('BEGIN IMMEDIATE');
     let result;
     try {
+      // A newer version may have upgraded the file. This process does not know the new rules, so it stops writing.
+      requireCondition(db.prepare('PRAGMA user_version').get().user_version === this.#version,
+        'another process upgraded the journal: reopen it with that version');
       result = change();
     } catch (error) {
       try {
@@ -637,7 +660,7 @@ class Journal {
     return readSnapshot(this.#db, this.#policy.inventoryUnits);
   }
 
-  // Hold the account only while an operation's outcome is unknown. A confirmed shortfall commits just its lot.
+  // Hold the account only while an operation's outcome is unknown. A confirmed shortfall or return commits just its lot.
   #providerAccountHeld(exceptCancellationOrderId = null) {
     if (!this.#policy.serializeProviderAccount) return false;
     return Boolean(this.#db.prepare(`
@@ -645,25 +668,32 @@ class Journal {
         LEFT JOIN delivery_shortfalls d ON d.order_id = o.id
         WHERE j.status = 'unresolved' AND o.inventory = 'committed' AND d.order_id IS NULL
       UNION ALL
-      SELECT 1 FROM cancellations c JOIN orders o ON o.id = c.order_id
-        WHERE o.inventory = 'committed' AND o.id IS NOT ?
+      SELECT 1 FROM cancellations c JOIN orders o ON o.id = c.order_id LEFT JOIN returns r ON r.order_id = o.id
+        WHERE o.inventory = 'committed' AND r.order_id IS NULL AND o.id IS NOT ?
       LIMIT 1
     `).get(exceptCancellationOrderId));
   }
 
-  // The current momentum height, or null while no anchor can be read.
   #anchorHeight() {
-    try {
-      return normalizeFixtureAnchor(this.#readFixtureAnchor?.())?.height ?? null;
-    } catch {
-      return null;
-    }
+    return readAnchor(this.#readFixtureAnchor)?.height ?? null;
   }
 
-  // Every recorded superseding block is final. An account frontier below one of them is out of date.
+  // An account frontier below a recorded block is out of date, or a rollback removed that block. A new operation would
+  // take its account height, although the recorded block may still be sent again.
   #currentFrontier(observation) {
     const frontier = normalizeFixtureAccountFrontier(observation);
-    const { height } = this.#db.prepare('SELECT max(account_height) AS height FROM superseded_operations').get();
+    const { height } = this.#db.prepare(`
+      SELECT max(height) AS height FROM (
+        SELECT account_height AS height FROM superseded_operations
+        UNION ALL
+        SELECT frontier_height + 1 FROM fuse_frontiers WHERE order_id IN
+          (SELECT order_id FROM jobs WHERE status = 'delivered' UNION ALL SELECT order_id FROM delivery_shortfalls)
+        UNION ALL
+        SELECT frontier_height + 1 FROM cancel_frontiers WHERE order_id IN (SELECT order_id FROM returns)
+        UNION ALL
+        SELECT frontier_height + 1 FROM receive_frontiers WHERE order_id IN (SELECT order_id FROM returns)
+      )
+    `).get();
     return frontier !== null && frontier.frontierHeight >= (height ?? 0) ? frontier : null;
   }
 
@@ -681,24 +711,26 @@ class Journal {
           !Number.isSafeInteger(price) || price < Number(providerPriceScale) ||
           !matchesFixtureAnchor(this.#readFixtureAnchor(), anchor) ||
           !matchesFixtureAccountFrontier(frontier, this.#readFixtureAccountFrontier(fixtureFuseProfile))) return null;
-      return { anchor, price, available: BigInt(availablePlasma) };
+      return { anchor, frontier, price, available: BigInt(availablePlasma) };
     } catch {
       return null;
     }
   }
 
+  // Lots that still need Plasma for a CancelFuse and a receive.
   #eligibleRecoveries(height) {
     return this.#db.prepare(`
       SELECT count(*) AS total FROM orders o JOIN jobs j ON j.order_id = o.id
-      LEFT JOIN delivery_shortfalls d ON d.order_id = o.id
-      WHERE o.inventory = 'committed' AND
+      LEFT JOIN delivery_shortfalls d ON d.order_id = o.id LEFT JOIN returns r ON r.order_id = o.id
+      WHERE o.inventory = 'committed' AND r.order_id IS NULL AND
         max(COALESCE(j.eligible_height, d.eligible_height), COALESCE(o.min_eligible_height, 0)) <= ?
     `).get(height).total;
   }
 
   #checkProviderQuoteBudget(reservedQuotes) {
     const budget = this.#readProviderBudget();
-    requireCondition(budget !== null, 'provider Plasma view unavailable');
+    // No operation can start on an outdated frontier, so do not sell one.
+    requireCondition(budget !== null && this.#currentFrontier(budget.frontier) !== null, 'provider account view unavailable or out of date');
     requireCondition(this.#fusionPriceAllowed(budget.price), 'fusion price ceiling exceeded');
     const ready = this.#db.prepare("SELECT count(*) AS total FROM jobs WHERE status = 'ready'").get().total;
     const eligible = this.#eligibleRecoveries(budget.anchor.height);
@@ -1229,7 +1261,8 @@ class Journal {
     if (preparation.publicationState !== 'pending') return false;
     const current = normalizeFixtureAccountFrontier(observation);
     if (!current) return false;
-    if (matchesFixtureAccountFrontier(preparation.accountFrontier, current)) return true;
+    // Before v26 an operation could begin below a recorded block. That block may still be sent again.
+    if (matchesFixtureAccountFrontier(preparation.accountFrontier, current)) return this.#currentFrontier(current) !== null;
     // A lower frontier is a lagging or rolled back view. The expected block can still appear.
     if (current.frontierHeight < preparation.accountFrontier.frontierHeight) return false;
     this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'conflicted' WHERE order_id = ?`).run(orderId);
@@ -1238,7 +1271,6 @@ class Journal {
 
   // The chain can fall back below the reclaim height after a cancellation began. The contract rejects one that is early.
   #cancellationDue(orderId) {
-    if (!this.#readFixtureAnchor) return true;
     const height = this.#anchorHeight();
     return height !== null && height >= reclaimTerms(this.#order(orderId)).earliestHeight;
   }
@@ -1253,8 +1285,10 @@ class Journal {
       }[tables.operation];
       if (current !== operationId || preparation?.payload !== null ||
           !this.#checkFrontier(tables, orderId, preparation, observation)) return false;
-      // A Fuse without stored bytes is no longer signed once its deadline has passed. Its payment may be refunded.
-      if (tables === fusePublication && this.#deliveryDeadlineReached(this.#order(orderId))) return false;
+      // A Fuse without stored bytes is no longer signed once its deadline has passed or its claim is recorded. The clock
+      // may step back, but the payment may already be refunded.
+      const order = this.#order(orderId);
+      if (tables === fusePublication && (order.liability !== null || this.#deliveryDeadlineReached(order))) return false;
       if (tables === cancelPublication && !this.#cancellationDue(orderId)) return false;
       if (!this.#policy.requireProviderPlasma) return true;
       // An operation from before v24 has no planned price. Its block may not carry the charge that is due, so replace it.
@@ -1431,9 +1465,12 @@ class Journal {
       // The first verified observation decides. A missed deadline already owes the full payment, so a low
       // eligibility height adds no second claim.
       const late = this.#deliveryDeadlineReached(order);
-      const shortfall = !late && order.liability === null &&
+      const short = !late && order.liability === null &&
         order.minEligibleHeight !== undefined && eligibleHeight < order.minEligibleHeight;
-      if (shortfall && (!this.#policy.compensateDeliveryShortfall || !preparation?.accountFrontier)) return order;
+      const shortfall = short && this.#policy.compensateDeliveryShortfall && Boolean(preparation?.accountFrontier);
+      // Without that policy a short Fuse waits for the deadline and then counts as late. A settlement from before v14 has
+      // no deadline. It would wait for ever, so its claim is recorded now.
+      if (short && !shortfall && order.deliveryDeadlineAt !== undefined) return order;
       this.#recordObservationAgreement(orderId, 'fuse-observed', agreement);
       if (shortfall) {
         this.#db.prepare('INSERT INTO delivery_shortfalls (order_id, eligible_height) VALUES (?, ?)').run(orderId, eligibleHeight);
@@ -1441,7 +1478,7 @@ class Journal {
       }
       this.#db.prepare("UPDATE jobs SET status = 'delivered', eligible_height = ? WHERE order_id = ?")
         .run(eligibleHeight, orderId);
-      const claim = late ? 'delivery-timeout' : (order.paidMsat ?? 0) > order.amountMsat ? 'overpaid' : null;
+      const claim = late || short ? 'delivery-timeout' : (order.paidMsat ?? 0) > order.amountMsat ? 'overpaid' : null;
       if (claim && order.liability === null) this.#db.prepare('INSERT INTO liabilities VALUES (?, ?)').run(orderId, claim);
       return this.#order(orderId);
     });
@@ -1533,7 +1570,8 @@ class Journal {
       if (order.inventory === 'recovered' || !matchesPublishedPreparation(cancelPreparation, cancellationEvidence)) return null;
       requireCondition(order.inventory === 'committed', 'fusion inventory is not committed');
       const { facts, agreement } = this.#verifiedFacts(cancellationEvidence, 'CancelFuse', cancelId, projectFixtureCancellation);
-      if (this.#needsProof(cancellationEvidence)) {
+      // Only facts can show that a refund is open again after its return was recorded.
+      if (order.returnId !== null || this.#needsProof(cancellationEvidence)) {
         if (!facts || facts.receive !== undefined) return null;
         const send = matchingReturnSend(facts, {
           ...fixtureCancelFuseProfile, fuseId, cancelId, allocationUnits,
@@ -1560,6 +1598,8 @@ class Journal {
       if (plan === null) return null;
       requireCondition(returnId !== receiveId && ![fuseId, cancelId].includes(returnId) &&
         ![fuseId, cancelId].includes(receiveId), 'receive identity matches a recorded operation');
+      // The recorded receive of another wallet is gone, because the facts show an open refund.
+      this.#forgetReturn(orderId);
       const prior = this.#db.prepare(`
         SELECT 1 FROM returns WHERE return_id IN (?, ?) OR receive_id IN (?, ?)
         UNION ALL
@@ -1631,9 +1671,15 @@ class Journal {
       const otherRole = this.#db.prepare('SELECT 1 FROM returns WHERE return_id = ? OR receive_id = ?')
         .get(receiveId, returnId);
       requireCondition(!otherRole, 'return block identity already recorded in a different role');
+      // The newest observation counts until the receive is final. Only then can no rollback take the lot back. A plain
+      // journal without an anchor reader cannot follow a rollback, so its first observation is final.
+      this.#forgetReturn(orderId);
       this.#recordObservationAgreement(orderId, 'return-verified', agreement);
       this.#db.prepare('INSERT INTO returns VALUES (?, ?, ?, ?)').run(orderId, returnId, receiveId, receiveHeight);
-      this.#setInventory(orderId, 'recovered');
+      // The depth counts at the anchor of the observation. Another read could come from a node on another branch.
+      const current = readAnchor(this.#readFixtureAnchor);
+      const seenAt = facts ?? (current && matchesFixtureAnchor(sourceObservation, current) ? current : null);
+      if (!this.#readFixtureAnchor || (seenAt && seenAt.height - receiveHeight >= finalDepth)) this.#setInventory(orderId, 'recovered');
       return this.#order(orderId);
     });
   }
@@ -1647,9 +1693,11 @@ class Journal {
     const { operationId, open } = {
       Fuse: { operationId: fuseId, open: fuseId !== null && cancelId === null },
       CancelFuse: { operationId: cancelId, open: cancelId !== null && receiveId === null },
-      Receive: { operationId: receiveId, open: cancelId !== null },
+      Receive: { operationId: receiveId, open: cancelId !== null && this.#policy.requireReturnReceive },
     }[tables.operation];
-    requireCondition(open && (inventory === 'committed' || (inventory === 'recovered' && receiveId !== null)),
+    // Proof undoes a return even after it counted as final. An older version may have recorded it too early, or the node
+    // may have followed a losing branch.
+    requireCondition(open && (inventory === 'committed' || (inventory === 'recovered' && tables !== fusePublication)),
       'no open operation to supersede');
     const { payloadSha256 = null, accountFrontier } = this.#readPreparation(tables, orderId) ?? {};
     const cancelFrontier = operationId === null ? this.readCancelPreparation(orderId)?.accountFrontier : undefined;
@@ -1673,10 +1721,10 @@ class Journal {
 
   /**
    * Close an operation that can never be applied, because another final block holds its account height. This includes
-   * an operation that was recorded as confirmed before a rollback removed it. A CancelFuse whose own final block was
-   * rejected by the contract changed nothing and is closed as well. A superseded Fuse frees its lot and leaves a claim
-   * for the full payment. A superseded CancelFuse or Receive can start again under a new identity.
-   * Returns null while the evidence does not prove this.
+   * an operation whose recorded result a rollback removed. A CancelFuse whose own final block was rejected by the
+   * contract changed nothing and is closed as well. A superseded Fuse frees its lot and leaves a claim for the full
+   * payment. A superseded CancelFuse or Receive can start again under a new identity. Returns null while the evidence
+   * does not prove this.
    */
   recordSupersededOperation({ orderId, operation }, observation) {
     const tables = publications.find((candidate) => candidate.operation === operation);
@@ -1697,9 +1745,9 @@ class Journal {
       // A rejected Fuse stays open, because the contract sends its QSR back and that refund still has to be received.
       const ineffective = open.operationId !== blockId || (rejected && tables === cancelPublication);
       if (open.accountHeight !== accountHeight || !ineffective) return null;
-      const { job, inventory, eligibleHeight, returnId, receiveHeight } = order;
-      const returned = inventory === 'recovered';
-      // A returned lot needs the account again, and only one operation may hold it.
+      const { job, eligibleHeight, returnId, receiveHeight } = order;
+      const returned = returnId !== null;
+      // A lot whose return is gone needs the account again, and only one operation may hold it.
       requireCondition(!returned || !this.#providerAccountHeld(), 'provider account held');
       if (tables === fusePublication) this.#claimUndelivered(order);
 
@@ -1720,11 +1768,8 @@ class Journal {
         this.#db.prepare("UPDATE jobs SET status = 'unresolved', eligible_height = NULL WHERE order_id = ?").run(orderId);
         this.#setInventory(orderId, 'released');
       } else {
-        if (returned) {
-          this.#db.prepare('DELETE FROM returns WHERE order_id = ?').run(orderId);
-          this.#forgetObservationAgreement(orderId, 'return-verified');
-          this.#setInventory(orderId, 'committed');
-        }
+        this.#forgetReturn(orderId);
+        this.#setInventory(orderId, 'committed');
         this.#forgetObservationAgreement(orderId, step);
         if (this.#policy.requireProviderPlasma) {
           this.#db.prepare('DELETE FROM provider_plasma_signing WHERE order_id = ? AND operation = ?').run(orderId, operation);
@@ -1733,6 +1778,11 @@ class Journal {
       }
       return find();
     });
+  }
+
+  #forgetReturn(orderId) {
+    this.#db.prepare('DELETE FROM returns WHERE order_id = ?').run(orderId);
+    this.#forgetObservationAgreement(orderId, 'return-verified');
   }
 
   #setInventory(orderId, state) {
@@ -1762,9 +1812,10 @@ export function createJournal(path, options) {
 export function reopenJournal(path, options) {
   const db = openDatabase(path, false);
   try {
-    const policy = readPolicy(db);
-    upgradeJournal(db);
-    return new Journal(db, policy, options);
+    // Options that do not fit the stored policy must leave an older file as it is.
+    const journal = new Journal(db, readPolicy(db), options);
+    upgradeJournal(db, options.readFixtureAnchor);
+    return journal;
   } catch (error) {
     db.close();
     throw error;
@@ -1773,6 +1824,7 @@ export function reopenJournal(path, options) {
 
 function lotStage(order) {
   if (order.inventory !== 'committed') return order.inventory;
+  if (order.returnId !== null) return 'returned';
   if (order.receiveIntentId != null) return 'receive-unresolved';
   if (order.cancelId !== null) return 'cancel-unresolved';
   if (order.shortfallHeight != null) return 'shortfall-stock-held';
@@ -1780,10 +1832,11 @@ function lotStage(order) {
 }
 
 // An open claim comes first. A committed lot behind it is reported alongside as lotStage. A lot that waits for its
-// cancellation also carries the height from which it can be reclaimed.
+// cancellation also carries the height from which it can be reclaimed, and a returned one the height at which it is final.
 function reconciliationStage(order) {
   const lot = lotStage(order);
-  const waiting = ['delivered', 'shortfall-stock-held'].includes(lot) ? { reclaimHeight: reclaimTerms(order).earliestHeight } : {};
+  const waiting = ['delivered', 'shortfall-stock-held'].includes(lot) ? { reclaimHeight: reclaimTerms(order).earliestHeight } :
+    lot === 'returned' ? { finalHeight: order.receiveHeight + finalDepth } : {};
   if (order.liability === null) return { stage: lot, ...waiting };
   if (order.payoutReceiptId) return order.inventory === 'committed' ? { stage: lot, ...waiting } : { stage: 'compensated' };
   return {
@@ -1827,11 +1880,11 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     const inventory = { inventoryUnits, availableUnits, reservedUnits, committedUnits };
     const stages = {
       reserved: 0, released: 0, ready: 0, 'fuse-unresolved': 0, delivered: 0,
-      'cancel-unresolved': 0, recovered: 0, 'payment-liability': 0, inconsistent: 0,
+      'cancel-unresolved': 0, returned: 0, recovered: 0, 'payment-liability': 0, inconsistent: 0,
     };
     const hasCompensations = version >= 3;
     if (hasCompensations) Object.assign(stages, { 'compensation-unresolved': 0, compensated: 0 });
-    const pendingStages = new Set(['ready', 'fuse-unresolved', 'delivered', 'cancel-unresolved', 'payment-liability',
+    const pendingStages = new Set(['ready', 'fuse-unresolved', 'delivered', 'cancel-unresolved', 'returned', 'payment-liability',
       'compensation-unresolved', 'inconsistent']);
     if (requireReturnReceive) {
       stages['receive-unresolved'] = 0;
@@ -1893,7 +1946,7 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
         outstandingCount += 1;
         outstandingMsat += BigInt(owedMsat(row));
       }
-      if (row.inventory === 'committed' && (row.cancelId !== null ||
+      if (row.inventory === 'committed' && ((row.cancelId !== null && row.returnId === null) ||
           (row.job === 'unresolved' && row.shortfallHeight == null))) providerHeld = true;
       if (includePending && pendingStages.has(current.stage)) {
         pending.push({ orderId: fixtureId(row.orderId, 'orderId'), ...current });

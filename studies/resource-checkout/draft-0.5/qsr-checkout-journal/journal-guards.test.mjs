@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fixtureCancelFuseProfile, fixtureProfile } from './fixture-profiles.mjs';
-import { createJournal } from './journal.mjs';
+import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
 import { createSyntheticAgreementReader, readFixtureObservationAgreement } from './synthetic-zenon-observations.mjs';
 
 const scratch = process.env.SPV_TASK_SCRATCH;
@@ -64,6 +64,11 @@ const published = ({ payloadSha256, accountFrontier }) => ({ payloadSha256, acco
 test('quote admission respects unpaid slots, stock, the held account and one order per beneficiary and incoming send', (t) => {
   const terms = { ...policy, requireFuseFrontier: true, requireReturnReceive: true };
   assert.throws(() => createJournal('unused', { policy: terms, clock: () => 0 }), /requires a guarded CancelFuse/);
+  // Without the current height a journal could not apply the rules of these policies, so it does not open.
+  for (const extra of [{ requireFuseFrontier: true }, { requireCancelFrontier: true }, { observationReaders: ['fixture-a', 'fixture-b'] }]) {
+    assert.throws(() => createJournal(join(scratch, 'guards-blind.sqlite'), { policy: { ...policy, ...extra }, clock: () => 0 }),
+      /needs an anchor reader/);
+  }
   const f = fixture(t, 'admission', policy);
   const task = { incomingId: 'fixture-incoming-send', startHeight: 5, deadlineHeight: 90 };
   const first = f.journal.quote(identities('first'));
@@ -77,10 +82,10 @@ test('quote admission respects unpaid slots, stock, the held account and one ord
   const { beneficiary } = identities('second');
   assert.throws(() => f.journal.quote({ ...identities('third'), beneficiary, buyerReceiveTask: task }), /task already has an order/);
   assert.equal(f.journal.snapshot().unpaidQuotes, 0);
-  // A Fuse sent now could be cancelled after 3,600 momentums. A promise far beyond that could never be met.
+  // The contract keeps the next Fuse for at least 3,600 momentums from now. Nothing guarantees a longer promise.
   const promise = (minEligibleHeight) => f.journal.quote({ ...identities('promise'), minEligibleHeight });
-  assert.throws(() => promise(10 + 3_600 + 361), /out of reach/);
-  assert.throws(() => promise(10 + 3_600 + 360), /inventory admission refused/);
+  assert.throws(() => promise(10 + 3_601), /out of reach/);
+  assert.throws(() => promise(10 + 3_600), /inventory admission refused/);
   assert.throws(() => f.journal.quote({ ...identities('third'), buyerReceiveTask: task }), /inventory admission refused/);
   assert.equal(f.journal.snapshot().availableUnits, 0);
 });
@@ -187,6 +192,7 @@ test('a block is not replaced after the deadline, without recorded grants or for
 
 test('cancellation waits for eligibility and a return block cannot serve another order in the other role', (t) => {
   const f = fixture(t, 'reclaim', policy);
+  f.move(eligibleHeight + 40, 'fixture-frontier', 5);
   const reclaim = (label, returnId, receiveId) => {
     const order = f.buy(label);
     const terms = { ...originalTerms(order, `fixture-fuse-${label}`), receiver };
@@ -198,7 +204,7 @@ test('cancellation waits for eligibility and a return block cannot serve another
     assert.equal(f.journal.beginCancellation({ ...terms, cancelId, height: eligibleHeight }).executionAuthorized, true);
     return f.journal.observeReclaim({
       ...terms, cancelId, returnId, receiveId, kind: 'spendable-return', receiveHeight: eligibleHeight + 2,
-    });
+    }, f.view);
   };
   assert.equal(reclaim('reclaim-a', 'fixture-return-a', 'fixture-receive-a').inventory, 'recovered');
   assert.throws(() => reclaim('reclaim-b', 'fixture-receive-a', 'fixture-receive-b'), /different role/);
@@ -245,7 +251,7 @@ test('each recovery step signs its own payload and each return belongs to one or
   assert.equal(f.journal.observeReclaim({
     ...a.cancelTerms, ...a.evidence, receiver, returnId, receiveId, cancelHeight, kind: 'spendable-return',
     receiveHeight: cancelHeight + 1, receivePayloadSha256: receive.payloadSha256, receiveAccountFrontier: receive.accountFrontier,
-  }).inventory, 'recovered');
+  }).receiveId, receiveId);
 
   f.move(eligibleHeight + 7, receiveId, 8);
   const b = cancelled('returns-b', 8);
@@ -254,6 +260,28 @@ test('each recovery step signs its own payload and each return belongs to one or
   }
   assert.equal(f.journal.readReturnReceive(b.orderId), null);
   assert.equal(begin(b, 'fixture-return-b', 'fixture-receive-b').executionAuthorized, true);
+});
+
+test('a process that stays open while another one upgrades the journal stops writing', (t) => {
+  const f = fixture(t, 'overtaken', policy);
+  const order = f.journal.quote(identities('overtaken'));
+  const upgraded = new DatabaseSync(f.path);
+  const { user_version: version } = upgraded.prepare('PRAGMA user_version').get();
+  upgraded.exec(`PRAGMA user_version = ${version + 2};`);
+  assert.throws(() => f.journal.recordCanceledInvoice(order.orderId), /another process upgraded the journal/);
+  assert.equal(f.journal.readOrder(order.orderId).inventory, 'reserved');
+  upgraded.exec(`PRAGMA user_version = ${version};`);
+  assert.equal(f.journal.recordCanceledInvoice(order.orderId).inventory, 'released');
+
+  // A journal that cannot be opened is not upgraded either.
+  const guarded = fixture(t, 'unopened', { ...policy, requireFuseFrontier: true });
+  guarded.journal.close();
+  const older = new DatabaseSync(guarded.path);
+  older.exec(`PRAGMA user_version = ${version - 2};`);
+  older.close();
+  upgraded.close();
+  assert.throws(() => reopenJournal(guarded.path, { clock: () => 0 }), /needs an anchor reader/);
+  assert.equal(readReconciliation(guarded.path).schemaVersion, version - 2);
 });
 
 test('observer agreement requires equal facts, the original object and an unchanged anchor', () => {

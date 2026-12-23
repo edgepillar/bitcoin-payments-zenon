@@ -110,14 +110,17 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
   const returned = { ...terms, receiver, cancelId, returnId: 'fixture-original-return', receiveId, cancelHeight };
   assert.equal(f.journal.beginReturnReceive(returned, { ...view, ...cancellation }, view, { plasmaPrice: view.nextFusionPrice }).executionAuthorized, true);
   const receive = authorize(f.journal, 'Receive', first.orderId, { ...returned, eligibleHeight, plasmaContract, qsrToken }, view);
-  assert.equal(f.journal.observeReclaim({
-    ...returned, ...cancellation, receivePayloadSha256: receive.payloadSha256, receiveAccountFrontier: receive.accountFrontier,
-    kind: 'spendable-return', receiveHeight: cancelHeight + 1,
-  }).inventory, 'recovered');
-  const report = readReconciliation(f.path);
-  assert.deepEqual(report.providerAccount, { status: 'idle' });
-  assert.equal(report.inventory.committedUnits, 12);
-  assert.equal(report.schemaVersion, 25);
+  // The account is free as soon as the return is seen, and the lot once it is 30 momentums deep.
+  for (const [depth, committedUnits] of [[0, 24], [30, 12]]) {
+    view = pricedAnchor(cancelHeight + 1 + depth, 1_500, receiveId, 8);
+    f.journal.observeReclaim({
+      ...returned, ...cancellation, receivePayloadSha256: receive.payloadSha256, receiveAccountFrontier: receive.accountFrontier,
+      kind: 'spendable-return', receiveHeight: cancelHeight + 1,
+    }, view);
+    const report = readReconciliation(f.path);
+    assert.deepEqual([report.providerAccount.status, report.inventory.committedUnits], ['idle', committedUnits]);
+    assert.equal(report.schemaVersion, 27);
+  }
 });
 
 test('a Fuse without signing authority times out into a refundable liability and frees the provider account', (t) => {
@@ -207,7 +210,7 @@ test('recorded signing authority keeps the lot and account held until the origin
 test('a journal that does not record signing authority keeps the Fuse held past the deadline and after a conflict', (t) => {
   let now = 10_000;
   const view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
-  const f = database(t, 'frontier-only', { ...policy, requireFuseFrontier: true }, { clock: () => now });
+  const f = database(t, 'frontier-only', { ...policy, requireFuseFrontier: true }, { clock: () => now, readFixtureAnchor: () => view });
   const order = f.journal.quote(identities('frontier-only'));
   now = settle(f.journal, order).deliveryDeadlineAt - 1;
   f.journal.beginFulfillment(order.orderId, 'fixture-frontier-only-fuse', { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true });
@@ -215,8 +218,12 @@ test('a journal that does not record signing authority keeps the Fuse held past 
   now += 1;
   const { payload: stored, accountFrontier } = f.journal.readFusePreparation(order.orderId);
   assert.equal(stored, null);
-  assert.equal(f.journal.recordDeliveryTimeout(order.orderId).job, 'unresolved');
   assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, 'fixture-frontier-only-fuse', view), false);
+  assert.equal(f.journal.recordDeliveryTimeout(order.orderId).job, 'unresolved');
+  // The claim stands even if the clock steps back.
+  now -= 1;
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, 'fixture-frontier-only-fuse', view), false);
+  now += 1;
 
   const payload = Buffer.from('signed before the frontier moved');
   const envelope = {
@@ -266,7 +273,7 @@ test('a task price rounds up, and a lot counts only from the fusion minimum up t
 
 test('settled LND replay reports the shortfall, keeps its lot committed and frees the account', (t) => {
   let now = 10_000;
-  let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
+  let view = pricedAnchor(100, 1_100, 'fixture-frontier', 5);
   const f = database(t, 'shortfall', { ...providerPolicy, compensateDeliveryShortfall: true }, {
     clock: () => now,
     readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
@@ -276,6 +283,8 @@ test('settled LND replay reports the shortfall, keeps its lot committed and free
   const { orderId, beneficiary, allocationUnits, paymentId, amountMsat } = f.journal.quote({
     ...identities('shortfall'), paymentId: lndFixturePaymentId(hash), minEligibleHeight,
   });
+  // The Fuse falls short, because a rollback takes the chain back below the height of the quote.
+  view = pricedAnchor(80, 1_100, 'fixture-frontier', 5);
   let lookups = 0;
   function observe() {
     return createLndFixtureObserver({
@@ -300,8 +309,8 @@ test('settled LND replay reports the shortfall, keeps its lot committed and free
   assert.equal(work.executionAuthorized, true);
   const terms = { chainId, owner, orderId, fuseId, allocationUnits, beneficiary, minEligibleHeight };
   const publication = authorize(f.journal, 'Fuse', orderId, terms, view);
-  const shortfallHeight = 3_611;
-  view = pricedAnchor(11, 1_100, fuseId, 6);
+  const shortfallHeight = 3_681;
+  view = pricedAnchor(81, 1_100, fuseId, 6);
   const shortfall = f.journal.observeDelivery({ ...terms, receiver, eligibleHeight: shortfallHeight, ...publication });
   assert.equal(shortfall.job, 'unresolved');
   assert.equal(shortfall.liability, 'delivery-shortfall');
@@ -436,7 +445,7 @@ test('buyer coverage, receive deadlines, reuse rejection and agreements reconcil
   }
 });
 
-test('v13 provider database upgrades to v25 and retains its original guarded settlement', (t) => {
+test('v13 provider database upgrades to v27 and retains its original guarded settlement', (t) => {
   let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
   const f = database(t, 'upgrade', providerPolicy, {
     readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
@@ -465,7 +474,7 @@ test('v13 provider database upgrades to v25 and retains its original guarded set
   }
   assert.equal(readReconciliation(f.path).schemaVersion, 13);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 25);
+  assert.equal(readReconciliation(f.path).schemaVersion, 27);
   view = pricedAnchor(11, 1_100, 'fixture-frontier', 5);
   const work = f.journal.beginFulfillment(order.orderId, 'fixture-prior-fuse', { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true });
   assert.equal(work.executionAuthorized, true);

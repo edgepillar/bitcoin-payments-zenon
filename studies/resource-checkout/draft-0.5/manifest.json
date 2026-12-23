@@ -3,9 +3,9 @@
   "base_tree": "85764fd25b7b2988ceef22abb7fad4b26170caea",
   "files": [
     {
-      "bytes": 6347,
+      "bytes": 6492,
       "path": ".github/workflows/verify.yml",
-      "sha256": "006338f47a94b21505d6465dc8d3c6927cbebeb76ba36f76a3596111a96f71f6"
+      "sha256": "c5f5ca2199a198e6f1f0a618987fb81e2864d25217cf54d37c67c871084e3750"
     },
     {
       "bytes": 1053,
@@ -18,14 +18,14 @@
       "sha256": "6f95f8fc489786c9b6f4bde9b25229f39e964da78271b5cfbb43d60d14b8902a"
     },
     {
-      "bytes": 27792,
+      "bytes": 31099,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "d3761b88c07e7ee7c8b0f2cff9024a4793018a805346cf78db8336c8d48c6e4a"
+      "sha256": "669b272e7e0915e6eb6b031b2260e9ec52dae8cc1901be88eeba9d9d1dd8d857"
     },
     {
-      "bytes": 17292,
+      "bytes": 17412,
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-discovery-appendix.md",
-      "sha256": "c94f0d2ddbb2dc90f1abb352e3ec51199007026843ad0680a76e3763ec321ccf"
+      "sha256": "971c08ee51060fa87304b860547c7bfeec0a2f9e09e43e44e525b095694cc5c9"
     },
     {
       "bytes": 13758,
@@ -45,7 +45,7 @@
     {
       "bytes": 8103,
       "path": "studies/resource-checkout/draft-0.5/evidence.json",
-      "sha256": "0c09d92db300a60ed6c9da474ee27054c7e6a91ec878d33fb845130a9e1a5485"
+      "sha256": "f4e8768578973c9957b5dc99a8b59a5d9be7f58c0bf4cf6ec09cd8300aa634a0"
     },
     {
       "bytes": 5541,
@@ -58,29 +58,29 @@
       "sha256": "083cd9293b0545b60b566853eb0d9acfdc2c6f7cd128002c343e47df07c8a846"
     },
     {
-      "bytes": 17552,
+      "bytes": 19260,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-guards.test.mjs",
-      "sha256": "3f55b589e2550cd754b1faae93ddc017eaa1c0c1a1a84aec0af93e30b5142980"
+      "sha256": "2f75790715a2810837d5ff7d69ea3a9f7c69b51d1c555799bc5649f411f23c33"
     },
     {
-      "bytes": 35936,
+      "bytes": 39821,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-histories.test.mjs",
-      "sha256": "20bc18b7e94b580fa6d385e7a65b68857b9851391db7c23b66ad3c32f7c14eb2"
+      "sha256": "b06c3445b81d455111c279a8293c9996d086186dcf76d25b5b833479524dbdc8"
     },
     {
-      "bytes": 8413,
+      "bytes": 9996,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-replicas.test.mjs",
-      "sha256": "b049eb7bd16ed6d15e9f4981c97ce56c30e824b3a6690ebe0f112b33ea7469fa"
+      "sha256": "68dc0f531defc38375fe4f0b1946ff6792ba177360c1b7d5f7c4296d1bcb66ec"
     },
     {
-      "bytes": 41070,
+      "bytes": 51610,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-superseded.test.mjs",
-      "sha256": "d23a7f9042824a21867f21d5a19b95adbeeae58a90acd4ad4b7c1e4f85496dbf"
+      "sha256": "32a70801b010c833240de25dfacc1b573fae939ebe55613e47fbf4d3e7e2b83e"
     },
     {
-      "bytes": 103409,
+      "bytes": 107607,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal.mjs",
-      "sha256": "44f43d5d9da3184fad5fdf04f91aa602e23ee3aa2b4bb6d2d7b8cfaff5ec52a8"
+      "sha256": "9a0be880609ea3a6874a335088aee07c384a4f56ceb2b4089ec6607ffed5bdf0"
     },
     {
       "bytes": 7922,
@@ -118,9 +118,9 @@
       "sha256": "2617738a65e6f107b5928d083a9b76583f8bc999b90b550e33dc1f86728d422f"
     },
     {
-      "bytes": 27104,
+      "bytes": 27692,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/zenon-plasma-controls.test.mjs",
-      "sha256": "df3b74591ac2455f7e3a0a5e79c09d9d3713092ab03014665ba5b5b55417b3cb"
+      "sha256": "4f2eaa6093fdb06310fb2f707f25b105f20161a03fce639102ed58e0d6021a52"
     },
     {
       "bytes": 11004,
@@ -143,14 +143,14 @@
       "sha256": "bf6ff1edbd917187136d262dc5f2b2aa41113ba1e9273e674fb773da0ea60f01"
     },
     {
-      "bytes": 7853,
+      "bytes": 7861,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-native/qsr-provider-vm-replay.test.mjs",
-      "sha256": "1e0e08f3453d023804f6ee35a03124f40edbc4640df861e52f3c0335bcfbaa2f"
+      "sha256": "d7f7b7c1c50c2e8c3a69aa9477a56463c3fb96a3d3d18c9240f6c83fa062f984"
     },
     {
-      "bytes": 28327,
+      "bytes": 28674,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-checkout-core.test.mjs",
-      "sha256": "77ad1807326820a65551e40ab9d54a267a8925b9541b228048b6396bb0fb2edf"
+      "sha256": "f7a01f9e4ec5386a869443001eccd00fc5df3db4c38c95e54869e242426e1211"
     },
     {
       "bytes": 4426,

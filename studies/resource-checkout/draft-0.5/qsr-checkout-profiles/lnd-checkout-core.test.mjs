@@ -275,6 +275,11 @@ test('the first verified delivery decides whether the deadline was met', (t) => 
   assert.equal(cancel(3_700).executionAuthorized, true);
   assert.deepEqual(report().pending,
     [waiting, { orderId: late.orderId, stage: 'payment-liability', lotStage: 'cancel-unresolved' }]);
+  // Without an anchor reader the journal cannot tell how deep the receive is, so its first sight has to do.
+  assert.equal(f.journal.observeReclaim({
+    ...late, cancelId: 'fixture-late-cancel', kind: 'spendable-return', returnId: 'fixture-late-return',
+    receiveId: 'fixture-late-receive', receiveHeight: 3_702,
+  }).inventory, 'recovered');
 });
 
 test('LND forward skew is bounded at 1000 ms and replay preserves the observation cutoff', (t) => {
@@ -442,7 +447,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 24);
+  assert.equal(report.schemaVersion, 26);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);
@@ -494,7 +499,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
   assert.equal(readReconciliation(f.path).schemaVersion, 18);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 24);
+  assert.equal(readReconciliation(f.path).schemaVersion, 26);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   assert.equal(f.journal.beginCompensation(intent).executionAuthorized, false);
   assert.equal(f.journal.acceptSettlement({ ...settle(partial, 1), partial: true }).liability, 'underpaid');

@@ -97,11 +97,11 @@
         "file": "qsr-checkout-journal/zenon-plasma-controls.test.mjs"
       },
       "journal_guards": {
-        "cases": 7,
+        "cases": 8,
         "file": "qsr-checkout-journal/journal-guards.test.mjs"
       },
       "journal_superseded": {
-        "cases": 25,
+        "cases": 31,
         "file": "qsr-checkout-journal/journal-superseded.test.mjs"
       },
       "journal_replicas": {

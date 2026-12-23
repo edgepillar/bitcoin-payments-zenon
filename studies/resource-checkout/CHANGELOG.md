@@ -1,5 +1,15 @@
 # Changelog
 
+## Draft 0.5.1 final returns and account heights
+
+- Keep a returned lot committed until its receive is 30 momentums deep. A rollback could undo a return whose lot was already sold again, and nothing told the operator to look once more. A return that another wallet had received could not be undone at all. The account is still free as soon as the return is seen. Journals upgrade to v26 and v27, and the upgrade takes back a lot that was freed too early.
+- Refuse a new operation on an account frontier below any recorded block, not only below a superseding one. After a rollback, or on a node that lags behind, two operations could be authorized for the same account height.
+- Limit a promised cancellation height to 3,600 momentums above the current one, which every later Fuse meets. The former limit allowed promises that a Fuse on time could break.
+- Refuse the first Fuse signature once a claim is recorded, even if the clock steps back. The payment could already be refunded.
+- Require an anchor reader for journals with frontier checks or paired observers. Without one, several of their checks did nothing.
+- Record the claim at once when a settlement from before v14 gets a Fuse below its promised height. It used to hold the account for good.
+- Stop a process from writing after a newer version has upgraded its journal.
+
 ## Draft 0.5.1 new seeds in every run
 
 - Explore 64 random histories on new seeds in every CI run, besides the 16 packaged ones.
