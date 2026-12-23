@@ -25,7 +25,7 @@ Store the completed English card privately and hash its exact bytes for `termsSh
 
 ### Prepared receive offer
 
-The local card specifies a 12-QSR lot at 500 sats for one already-intended receive. The case uses an exact task start, a common completion window and conditions providers can evaluate. If any terms change before interviews, hash the new card and use its own offer digest for all responses. [Prepared offer card](draft-0.5-discovery-offer.md)
+The local card specifies a 12-QSR lot at 500 sats for one already-intended receive. The case uses an exact task start, a common completion window and conditions providers can evaluate. On the released network 10 QSR already cover one receive, so be ready to explain the larger lot. [What applies today](draft-0.5-discovery-appendix.md#what-applies-on-the-released-network) If any terms change before interviews, hash the new card and use its own offer digest for all responses. [Prepared offer card](draft-0.5-discovery-offer.md)
 
 ```json
 {
@@ -58,7 +58,7 @@ The intake returns offer SHA-256 `66536ef627cb5cd2f06e474282d83de8e071cc45703ebd
 ## Customer prompts
 
 1. Before showing the offer, ask for a specific task the person already wanted to finish. What would count as completed? By when did they need it to work and how reliably?
-2. For that same task, ask what happened with free sponsorship, device proof of work and the best existing native route. Which were available? How often did the person attempt and complete the task, and within what period? Capture both failures and successful use. For automated work, ask how waiting, resource limits and retries affect the task. Use the reported device and conditions when recording proof-of-work experience.
+2. For that same task, ask what happened with free sponsorship, device proof of work and the best existing native route. Count buying and fusing their own QSR as a native route, and ask what stopped it. Which were available? How often did the person attempt and complete the task, and within what period? Capture both failures and successful use. For automated work, ask how waiting, resource limits and retries affect the task. Use the reported device and conditions when recording proof-of-work experience.
 3. Show the single price and service conditions on the card. Ask what the person would choose for this task with existing routes available. Would they pay the stated price under these terms, decline or remain undecided? Record the shown offer even when the answer is a decline.
 4. If the person would choose the offer, ask optionally how they would fund it. Use `existing-btc`, `fiat-conversion`, `incentive` or `unknown`. This is a report of intended funding. [Spiral's Bitcoin spending question](https://github.com/spiralxyz/bitcoin-payments/blob/5320295278e7ce3b5e1cb2d196def7a0fde3d729/README.md)
 

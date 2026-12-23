@@ -1,5 +1,10 @@
 # Changelog
 
+## Draft 0.5.1 current rules and economics
+
+- State what the released node charges for a receive and that Dynamic Plasma still has a placeholder spork identifier.
+- Compare the checkout price with buying QSR outright, and ask about that route in interviews.
+
 ## Draft 0.5.1 fair admission and overpayment
 
 - Deliver on-time payments of up to twice the price, as BOLT 4 allows, and owe back only the excess.
