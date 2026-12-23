@@ -70,7 +70,8 @@ function publicationFields(observation) {
   return fields;
 }
 
-function normalizeFusion(observation, fuseId, anchor) {
+/** Project one applied Fuse and its fusion entry at the current anchor. */
+export function projectFixtureFusion(observation, fuseId, anchor) {
   if (!matchesFixtureAnchor(observation, anchor)) return null;
   const { beneficiary, allocationUnits } = observation.entry ?? {};
   if (!isFixtureId(beneficiary) || !Number.isSafeInteger(allocationUnits) || allocationUnits < 1) return null;
@@ -167,7 +168,7 @@ export function normalizeFixtureObserverIds(ids) {
 // those facts is only an ordinary observation. The journal checks its own anchor.
 const agreements = new WeakMap();
 const projections = new Map([
-  ['Fuse', normalizeFusion], ['CancelFuse', normalizeCancellation], ['BuyerReceive', projectFixtureBuyerReceive],
+  ['Fuse', projectFixtureFusion], ['CancelFuse', normalizeCancellation], ['BuyerReceive', projectFixtureBuyerReceive],
   ['AccountBlock', projectFixtureAccountBlock],
 ]);
 

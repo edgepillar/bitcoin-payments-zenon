@@ -399,6 +399,10 @@ test('buyer coverage, receive deadlines, reuse rejection and agreements reconcil
   const observe = (order, receiveId, height) => f.journal.observeBuyerReceive(order.orderId,
     agreement('BuyerReceive', () => buyerView(view, order.buyerReceiveTask, order.beneficiary, receiveId, height))(
       order.buyerReceiveTask.incomingId));
+  // A receipt waits until a rollback can no longer change it.
+  view = pricedAnchor(49, 1_100, 'fixture-frontier', 5);
+  assert.equal(observe(first, 'fixture-receive-on-time', 20), null);
+  view = pricedAnchor(51, 1_100, 'fixture-frontier', 5);
   const onTime = observe(first, 'fixture-receive-on-time', 20);
   assert.equal(onTime.status, 'confirmed-on-time');
   assert.equal(observe(second, onTime.receiveId, 21), null);

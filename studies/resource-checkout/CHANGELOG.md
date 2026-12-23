@@ -1,5 +1,12 @@
 # Changelog
 
+## Draft 0.5.1 chain rollbacks
+
+- Follow a recorded Fuse to its new cancellation height when a rollback confirms it in another momentum. Until now paired observers could never cancel such a lot.
+- Let a superseding block close a Fuse or a return that was already recorded. A delivered Fuse that a rollback removed now leaves a claim for the full payment and frees its lot. An undone return takes its lot back.
+- Pay out an excess, and record a buyer's receive, only when 30 momentums make them final.
+- Treat an account frontier below the recorded one as a lagging view and not as a conflict.
+
 ## Draft 0.5.1 operator actions
 
 - List delivered lots and the height from which each can be reclaimed in the pending report. Until now an operator had to track them separately or leave the QSR locked.

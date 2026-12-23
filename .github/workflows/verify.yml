@@ -76,6 +76,7 @@ jobs:
             zenon-controls-{ceiling,unsigned,authority,frontier-only,task-price,shortfall,buyer,upgrade} \
             guards-{admission,signing,reclaim,returns} \
             superseded-{fuse,cancel,receive,provider-receive,paired,paired-cancel,plain} \
+            superseded-{moved,moved-shortfall,removed,excess,reopened,reopened-paired,behind,replaced-frontier} \
             replicas history-{1..16}; do
             : > "$scratch/$file.sqlite"
             : > "$scratch/$file.sqlite-journal"

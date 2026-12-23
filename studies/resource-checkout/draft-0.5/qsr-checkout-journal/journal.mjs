@@ -5,7 +5,7 @@ import { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixture
 import {
   matchesFixtureAnchor, normalizeFixtureAnchor,
   matchingEligibilityHeight, matchingFusionHeight, matchingReturnSend, matchingSpendableReturn,
-  normalizeFixtureObserverIds, projectFixtureAccountBlock, projectFixtureBuyerReceive, readFixtureObservationAgreement,
+  normalizeFixtureObserverIds, projectFixtureAccountBlock, projectFixtureBuyerReceive, projectFixtureFusion, readFixtureObservationAgreement,
 } from './synthetic-zenon-observations.mjs';
 import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-plasma.mjs';
 
@@ -17,8 +17,8 @@ const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
 const providerPriceScale = 1_000n;
-// A go-zenon node refuses to roll back more than 30 momentums, so a block this deep keeps its account height.
-const supersededDepth = 30;
+// A go-zenon node refuses to roll back more than 30 momentums, so a block this deep is final.
+const finalDepth = 30;
 const fixturePayloadLimit = 4096;
 const minimumHeightColumn = 'min_eligible_height INTEGER CHECK (min_eligible_height > 0)';
 const cancellationSchema = `
@@ -811,7 +811,8 @@ class Journal {
       if (!task || order.job !== 'delivered') return null;
       const { facts, agreement } = this.#verifiedFacts(observation, 'BuyerReceive', task.incomingId, projectFixtureBuyerReceive);
       if (!facts || facts.beneficiary !== order.beneficiary || facts.incomingHeight > task.startHeight ||
-          facts.receiveHeight <= task.startHeight || facts.receiveId === order.fuseId) return null;
+          facts.receiveHeight <= task.startHeight || facts.receiveId === order.fuseId ||
+          facts.height - facts.receiveHeight < finalDepth) return null;
       const stored = this.readBuyerReceive(orderId);
       if (stored) {
         const keys = ['receiveId', 'receiveHeight', 'receiveMomentumId', 'incomingHeight', 'fusedPlasma', 'workDifficulty'];
@@ -944,10 +945,18 @@ class Journal {
     `).get({ ':id': id }));
   }
 
+  // Until its block is final, a rollback can still turn an overpaid delivery into a claim for the full payment.
+  #fuseIsFinal({ orderId, fuseId }, observation) {
+    // A Fuse without a recorded account frontier can never be recorded as superseded.
+    if (!this.readFusePreparation(orderId)?.accountFrontier) return true;
+    const { facts } = this.#verifiedFacts(observation, 'AccountBlock', fuseId, projectFixtureAccountBlock);
+    return Boolean(facts) && facts.height - facts.block.momentumHeight >= finalDepth;
+  }
+
   beginCompensation({
     orderId, paymentId, amountMsat, network, provider, approvalId, destination, payoutId,
     reason, fuseId, shortfallHeight, minEligibleHeight,
-  }) {
+  }, fuseObservation) {
     fixtureId(approvalId, 'approvalId');
     fixtureId(destination, 'destination');
     fixtureId(payoutId, 'payoutId');
@@ -968,6 +977,8 @@ class Journal {
           existing.payoutId === payoutId, 'compensation approval conflicts with the original payout');
         return { ...existing, executionAuthorized: false };
       }
+      requireCondition(liability !== 'overpaid' || order.job === null || this.#fuseIsFinal(order, fuseObservation),
+        'an excess is payable once its Fuse can no longer be rolled back');
       const table = payoutTable(order);
       requireCondition(approvalId !== payoutId && !this.#decisionIdentityUsed(approvalId) &&
         !this.#decisionIdentityUsed(payoutId), 'compensation identity already in use');
@@ -1098,6 +1109,8 @@ class Journal {
     const current = normalizeFixtureAccountFrontier(observation);
     if (!current) return false;
     if (matchesFixtureAccountFrontier(preparation.accountFrontier, current)) return true;
+    // A lower frontier is a lagging or rolled back view. The expected block can still appear.
+    if (current.frontierHeight < preparation.accountFrontier.frontierHeight) return false;
     this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'conflicted' WHERE order_id = ?`).run(orderId);
     return false;
   }
@@ -1232,6 +1245,24 @@ class Journal {
       .run(orderId, step, JSON.stringify(agreement));
   }
 
+  #forgetObservationAgreement(orderId, step) {
+    this.#db.prepare('DELETE FROM observation_agreements WHERE order_id = ? AND step = ?').run(orderId, step);
+  }
+
+  // A rollback can confirm a recorded Fuse again at another height. The first observation still decides about claims.
+  #moveFusion(order, eligibleHeight, sourceObservation) {
+    const { orderId, fuseId, beneficiary, allocationUnits } = order;
+    const { facts, agreement } = this.#verifiedFacts(sourceObservation, 'Fuse', fuseId, projectFixtureFusion);
+    requireCondition(order.inventory === 'committed' && this.readCancellation(orderId) === null &&
+      matchingEligibilityHeight(facts, { ...fixtureFuseProfile, fuseId, beneficiary, allocationUnits }) === eligibleHeight &&
+      matchesPublishedPreparation(this.readFusePreparation(orderId), facts), 'delivery conflicts with the stored observation');
+    const table = order.job === 'delivered' ? 'jobs' : 'delivery_shortfalls';
+    this.#db.prepare(`UPDATE ${table} SET eligible_height = ? WHERE order_id = ?`).run(eligibleHeight, orderId);
+    this.#forgetObservationAgreement(orderId, 'fuse-observed');
+    this.#recordObservationAgreement(orderId, 'fuse-observed', agreement);
+    return this.#order(orderId);
+  }
+
   observeDelivery({ orderId, fuseId, receiver, beneficiary, allocationUnits, eligibleHeight, payloadSha256, accountFrontier },
     sourceObservation) {
     fixtureId(fuseId, 'fuseId');
@@ -1241,12 +1272,10 @@ class Journal {
       requireCondition(order.fuseId === fuseId && receiver === fixtureProfile.receiver &&
         order.beneficiary === beneficiary && order.allocationUnits === allocationUnits,
       'delivery does not match the original fusion');
-      if (order.job === 'delivered') {
-        requireCondition(order.eligibleHeight === eligibleHeight, 'delivery conflicts with the stored observation');
-        return order;
-      }
+      const recordedHeight = reclaimTerms(order)?.observedHeight;
+      if (recordedHeight === eligibleHeight) return order;
+      if (recordedHeight !== undefined) return this.#moveFusion(order, eligibleHeight, sourceObservation);
       requireCondition(order.job === 'unresolved', 'no authorized fusion to reconcile');
-      if (order.shortfallHeight !== undefined) return order;
       requireCondition(order.inventory === 'committed', 'the original fusion was superseded');
       const agreement = this.#observationAgreement(sourceObservation, 'Fuse', fuseId);
       if (this.#policy.observationReaders && (!agreement || matchingEligibilityHeight(sourceObservation, {
@@ -1457,17 +1486,19 @@ class Journal {
     });
   }
 
-  // The operation that still needs an account height. A receive can lose its height before it has an intent.
+  // The latest operation of an order, and the account height it needs. A rollback can still remove a confirmed one.
+  // A receive can lose its height before it has an intent.
   #openOperation(tables, order) {
-    const { orderId, fuseId, job, inventory, shortfallHeight } = order;
+    const { orderId, fuseId, inventory } = order;
     const cancelId = this.readCancellation(orderId);
     const receiveId = this.readReturnReceive(orderId)?.receiveId ?? null;
     const { operationId, open } = {
-      Fuse: { operationId: fuseId, open: job === 'unresolved' && shortfallHeight === undefined },
+      Fuse: { operationId: fuseId, open: fuseId !== null && cancelId === null },
       CancelFuse: { operationId: cancelId, open: cancelId !== null && receiveId === null },
       Receive: { operationId: receiveId, open: cancelId !== null },
     }[tables.operation];
-    requireCondition(open && inventory === 'committed', 'no open operation to supersede');
+    requireCondition(open && (inventory === 'committed' || (inventory === 'recovered' && receiveId !== null)),
+      'no open operation to supersede');
     const { payloadSha256 = null, accountFrontier } = this.#readPreparation(tables, orderId) ?? {};
     const cancelFrontier = operationId === null ? this.readCancelPreparation(orderId)?.accountFrontier : undefined;
     requireCondition(accountFrontier || cancelFrontier, 'the operation has no recorded account frontier');
@@ -1475,9 +1506,21 @@ class Journal {
     return { operationId, payloadSha256, accountHeight };
   }
 
+  // An order whose Fuse is gone for good owes its full payment. An excess that was not paid out yet becomes part of it.
+  #claimUndelivered(order) {
+    const { orderId, liability } = order;
+    if (liability !== null && liability !== 'overpaid') return;
+    requireCondition(this.#deliveryDeadlineReached(order), 'a lot is freed only after a missed delivery deadline');
+    requireCondition(this.readCompensation(orderId) === null, 'the excess of a removed delivery was already approved');
+    this.#db.prepare(`
+      INSERT INTO liabilities VALUES (?, 'delivery-timeout') ON CONFLICT (order_id) DO UPDATE SET reason = excluded.reason
+    `).run(orderId);
+  }
+
   /**
-   * Close an operation that can never be applied, because another deeply confirmed block holds its account height.
-   * A superseded Fuse frees its lot. A superseded CancelFuse or Receive can start again under a new identity.
+   * Close an operation that can never be applied, because another final block holds its account height. This includes
+   * an operation that was recorded as confirmed before a rollback removed it. A superseded Fuse frees its lot and leaves
+   * a claim for the full payment. A superseded CancelFuse or Receive can start again under a new identity.
    * Returns null while the evidence does not prove this.
    */
   recordSupersededOperation({ orderId, operation }, observation) {
@@ -1486,7 +1529,7 @@ class Journal {
     return this.#write(() => {
       const order = this.#order(orderId);
       const { facts, agreement } = this.#verifiedFacts(observation, 'AccountBlock', observation?.block?.id, projectFixtureAccountBlock);
-      if (!facts || facts.height - facts.block.momentumHeight < supersededDepth) return null;
+      if (!facts || facts.height - facts.block.momentumHeight < finalDepth) return null;
       const { id: blockId, accountHeight, momentumHeight } = facts.block;
       const find = () => readSupersededOperations(this.#db, orderId)
         .find((entry) => entry.operation === operation && entry.accountHeight === accountHeight);
@@ -1497,8 +1540,11 @@ class Journal {
       }
       const open = this.#openOperation(tables, order);
       if (open.accountHeight !== accountHeight || open.operationId === blockId) return null;
-      requireCondition(tables !== fusePublication || order.liability !== null,
-        'record the missed delivery deadline before its lot is freed');
+      const { job, inventory, eligibleHeight, returnId, receiveHeight } = order;
+      const returned = inventory === 'recovered';
+      // A returned lot needs the account again, and only one operation may hold it.
+      requireCondition(!returned || !this.#providerAccountHeld(), 'provider account held');
+      if (tables === fusePublication) this.#claimUndelivered(order);
 
       const step = { CancelFuse: 'cancel-authorized', Receive: 'receive-authorized' }[operation] ?? null;
       const authorization = this.#db.prepare('SELECT receipt FROM observation_agreements WHERE order_id = ? AND step = ?')
@@ -1508,12 +1554,20 @@ class Journal {
           momentumHeight, observedHeight: facts.height, observedAnchorId: facts.anchorId,
           ...(agreement ? { observerIds: agreement.observerIds } : {}),
           ...(authorization ? { authorization: JSON.parse(authorization.receipt) } : {}),
+          ...(returned ? { removed: { returnId, receiveHeight } } : job === 'delivered' && tables === fusePublication ?
+            { removed: { eligibleHeight } } : {}),
         }));
       if (tables === fusePublication) {
         this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'conflicted' WHERE order_id = ?`).run(orderId);
+        this.#db.prepare("UPDATE jobs SET status = 'unresolved', eligible_height = NULL WHERE order_id = ?").run(orderId);
         this.#setInventory(orderId, 'released');
       } else {
-        this.#db.prepare('DELETE FROM observation_agreements WHERE order_id = ? AND step = ?').run(orderId, step);
+        if (returned) {
+          this.#db.prepare('DELETE FROM returns WHERE order_id = ?').run(orderId);
+          this.#forgetObservationAgreement(orderId, 'return-verified');
+          this.#setInventory(orderId, 'committed');
+        }
+        this.#forgetObservationAgreement(orderId, step);
         if (this.#policy.requireProviderPlasma) {
           this.#db.prepare('DELETE FROM provider_plasma_signing WHERE order_id = ? AND operation = ?').run(orderId, operation);
         }
