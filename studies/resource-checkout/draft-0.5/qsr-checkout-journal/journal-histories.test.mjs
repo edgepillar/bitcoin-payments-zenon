@@ -6,14 +6,14 @@ import { fixtureCancelFuseProfile, fixtureProfile } from './fixture-profiles.mjs
 import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
 import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
 
-// Random histories interleave several orders with foreign account blocks, chain rollbacks, lost replies, failed payouts,
-// clock jumps and reopens on two replicas of one journal. After every step the journal must agree with a small model of what really
+// Random histories interleave several orders with foreign account blocks, chain rollbacks, Plasma price moves, lost
+// replies, failed payouts, clock jumps and reopens on two replicas of one journal. After every step the journal must agree with a small model of what really
 // happened. At the end every history must wind down to an idle account with all of its stock back.
 // Set JOURNAL_HISTORY_OFFSET to explore other seeds. A failure names its seed and last steps. The packaged offset is chosen
 // so that its 16 histories reach every kind of outcome. A change to the model may need another one.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-const packagedOffset = 80;
+const packagedOffset = 48;
 const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? packagedOffset);
 const steps = 80;
 const historiesPerProfile = 4;
@@ -31,7 +31,7 @@ const policy = {
 const refusals = new RegExp(['account held', 'admission refused', 'no time for delivery', 'not been established or reached',
   'existing claim', 'missed delivery deadline', 'not eligible', 'invalid settlement time', 'can no longer be rolled back'].join('|'));
 const weights = {
-  quote: 4, settle: 4, cancelInvoice: 1, begin: 5, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
+  quote: 4, settle: 4, cancelInvoice: 1, begin: 5, replace: 2, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
   supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
 };
 const plan = Object.entries(weights).flatMap(([name, weight]) => Array(weight).fill(name));
@@ -63,6 +63,7 @@ function createHistory(path, seed, terms) {
   // Signed bytes acknowledge a momentum. The node never accepts them again once a rollback has removed it.
   const invalid = new WeakSet();
   let now = 10_000;
+  let plasmaPrice = 1_000;
   let count = 0;
   const id = (kind) => {
     count += 1;
@@ -70,7 +71,7 @@ function createHistory(path, seed, terms) {
   };
   const view = () => ({
     ...chain, chainId, owner, anchorId: `fixture-anchor-${chain.branch}-${chain.height}`, momentumVersion: 2,
-    nextFusionPrice: 1_000, availablePlasma: 5_000_000,
+    nextFusionPrice: plasmaPrice, availablePlasma: 5_000_000,
   });
   // What a confirmed block means for its order. A cancellation creates a new refund block each time it is confirmed.
   // The contract rejects one that is not due yet or whose entry is gone.
@@ -132,7 +133,8 @@ function createHistory(path, seed, terms) {
   const replicas = [createJournal(path, { ...options, policy: terms }), reopenJournal(path, options)];
   let journal = replicas[0];
 
-  const guarded = () => ({ requiresPreparedPayload: true, accountFrontier: view() });
+  // The caller builds each block for the current account frontier and Plasma price.
+  const guarded = () => ({ requiresPreparedPayload: true, accountFrontier: view(), plasmaPrice });
   // Operations whose outcome on the provider account is not known yet.
   const uncertain = () => orders.filter(({ orderId, cancelId }) => {
     const { job, liability, inventory } = journal.readOrder(orderId);
@@ -154,7 +156,8 @@ function createHistory(path, seed, terms) {
     return { ...fields, accountFrontier, providerPlasma, payload, payloadSha256, acknowledged: chain.height };
   }
   function publish(operation, order, fields) {
-    assert.equal(journal[`check${operation}SigningFrontier`](order.orderId, view()), true);
+    assert.equal(journal[`check${operation}SigningFrontier`](
+      order.orderId, fields.receiveId ?? fields.cancelId ?? fields.fuseId, view()), true);
     const signed = sign(operation, order, fields);
     assert.equal(journal[`authorize${operation}Publication`](order.orderId, signed, view()).publicationAuthorized, true);
     return signed;
@@ -196,6 +199,14 @@ function createHistory(path, seed, terms) {
       { operation: 'Fuse', operationId: fuseId, slot: fuseSlot } : null;
   }
 
+  // The latest operation of an order that was never cleared for signing. Only a provider journal records that, so only it
+  // may replace the block.
+  const unsigned = (order) => {
+    if (order.receiveId) return !order.receive && order.cancelHeight ? 'Receive' : null;
+    if (order.cancelId) return order.cancel?.cancelId === order.cancelId ? null : 'CancelFuse';
+    return order.fuseId && !order.granted && journal.readOrder(order.orderId).job === 'unresolved' ? 'Fuse' : null;
+  };
+
   const verify = (order) => {
     const { beneficiary, eligibleHeight, recordedHeight } = order;
     const before = journal.readOrder(order.orderId);
@@ -228,8 +239,16 @@ function createHistory(path, seed, terms) {
     if (usually(0.6)) chain.height = Math.max(chain.height, earliestHeight);
     const cancelId = id('cancel');
     const started = attempt(() => journal.beginCancellation({ ...base(order), receiver, cancelId, height: chain.height },
-      { ...guarded(), sourceObservation: vouched ? view() : fusion(order) }));
-    if (!started?.executionAuthorized) return undefined;
+      { ...guarded(), sourceObservation: vouched ? view() : fusion(order), replaces: order.cancelId }));
+    if (!started?.executionAuthorized) {
+      // A refused replacement still gives up the block that was never signed.
+      if (order.cancelId && journal.readCancellation(order.orderId) === null) {
+        assert.ok(terms.requireProviderPlasma && unsigned(order), 'a signed cancellation was given up');
+        order.cancelId = undefined;
+      }
+      return undefined;
+    }
+    if (order.cancelId) assert.ok(terms.requireProviderPlasma && unsigned(order), 'a signed cancellation was replaced');
     assert.ok(chain.height >= earliestHeight && chain.height >= (order.minEligibleHeight ?? 0));
     assert.ok(!stale || vouched, 'proven facts let a cancellation through that the contract rejects');
     Object.assign(order, { cancelId, cancelSlot: chain.frontierHeight + 1, movedPast: undefined });
@@ -269,7 +288,13 @@ function createHistory(path, seed, terms) {
     }
     const receiveId = id('receive');
     const fields = { ...order.cancelTerms, returnId: order.returnId, receiveId, cancelHeight: order.cancelHeight };
-    const started = journal.beginReturnReceive({ ...fields, receiver }, cancellation(order), view());
+    const started = journal.beginReturnReceive({ ...fields, receiver }, cancellation(order), view(),
+      { plasmaPrice, replaces: order.receiveId });
+    const given = order.receiveId !== undefined && journal.readReturnReceive(order.orderId)?.receiveId !== order.receiveId;
+    if (given) {
+      assert.ok(terms.requireProviderPlasma && unsigned(order), 'a signed receive was given up');
+      order.receiveId = undefined;
+    }
     if (!started?.executionAuthorized) return;
     assert.ok(chain.frontierId === order.cancelId || chain.frontierHeight >= movedPast);
     Object.assign(order, { receiveId, receiveSlot: chain.frontierHeight + 1, receive: undefined });
@@ -359,11 +384,28 @@ function createHistory(path, seed, terms) {
       if (status === 'account-held') assert.ok(uncertain() > 0, 'a free account refused work');
       if (!executionAuthorized) return;
       assert.ok(now < order.deadline && order.fuseId === undefined);
-      Object.assign(order, { fuseId, fuseSlot: chain.frontierHeight + 1 });
+      Object.assign(order, { fuseId, fuseSlot: chain.frontierHeight + 1, plannedPrice: plasmaPrice });
+    }),
+    replace: () => act(unsigned, (order) => {
+      const operation = unsigned(order);
+      if (operation === 'Receive') return collect(order);
+      if (operation === 'CancelFuse') return cancel(order);
+      const fuseId = id('fuse');
+      const { executionAuthorized } = journal.beginFulfillment(order.orderId, fuseId, { ...guarded(), replaces: order.fuseId });
+      assert.equal(executionAuthorized, Boolean(terms.requireProviderPlasma) && now < order.deadline);
+      if (executionAuthorized) {
+        Object.assign(order, { fuseId, fuseSlot: chain.frontierHeight + 1, plannedPrice: plasmaPrice, replaced: true });
+      }
+      return undefined;
     }),
     sign: () => act(({ fuseId, fuse }) => fuseId && !fuse, (order) => {
-      if (!journal.checkFuseSigningFrontier(order.orderId, view())) return;
-      if (terms.requireProviderPlasma) assert.ok(now < order.deadline && !order.granted);
+      if (!journal.checkFuseSigningFrontier(order.orderId, order.fuseId, view())) return;
+      if (terms.requireProviderPlasma) {
+        assert.ok(now < order.deadline && !order.granted);
+        // The block was built for the planned price, and the node only accepts it while that covers the current one.
+        assert.equal(journal.readFusePreparation(order.orderId).providerPlasma.price, order.plannedPrice);
+        assert.ok(order.plannedPrice >= plasmaPrice, 'a block with too little Plasma was signed');
+      }
       order.granted = true;
       const { beneficiary, minEligibleHeight } = order;
       if (!chance(fault)) order.fuse = sign('Fuse', order, { ...base(order), beneficiary, minEligibleHeight });
@@ -421,6 +463,7 @@ function createHistory(path, seed, terms) {
     wait() {
       now += pick(rough ? [1, 20_000, 60_000, 130_000] : [1, 1_000, 5_000, 20_000]);
       chain.height += pick([0, 1, 3]);
+      if (terms.requireProviderPlasma) plasmaPrice = pick([1_000, 1_000, 1_050, 1_200]);
     },
     reopen() {
       const index = replicas.indexOf(journal);
@@ -563,4 +606,5 @@ test('the packaged histories reach every kind of claim, recovery and superseded 
   assert.ok(reached.some(({ moved }) => moved));
   assert.ok(delivered.some(({ superseded }) => superseded.includes('Fuse')));
   assert.ok(reached.some(({ reopened }) => reopened));
+  assert.ok(delivered.some(({ replaced }) => replaced), 'no replaced Fuse block was delivered');
 });

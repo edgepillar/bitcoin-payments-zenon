@@ -13,9 +13,9 @@
       "sha256": "edd198430c6909ee75346625090f4e0b653b5e9a0a651cb55fc114b2c32f774c"
     },
     {
-      "bytes": 11142,
+      "bytes": 11817,
       "path": "CHANGELOG.md",
-      "sha256": "3b1699533df7fcd3b541c1873e307acf22c0f84c2ef4905632ac6ab561891d0f"
+      "sha256": "ad7fdbcc49dccf1af0f2359786ab7f336865541ab63b4b3d534864d78d8d026d"
     },
     {
       "bytes": 1333,
@@ -33,9 +33,9 @@
       "sha256": "93161d63a14a14342fdd20c42a71e4b319a1c350e769287cc58b0a55a51e2fd8"
     },
     {
-      "bytes": 16138,
+      "bytes": 16213,
       "path": "docs/architecture.md",
-      "sha256": "047fec1fd1f36457e77cd47d903bbca2e486a75fbee0e40cb62fb3de8564adcc"
+      "sha256": "c620341e7137361f8bd474aac3799828d3140b61048d07a2678b02bceee90623"
     },
     {
       "bytes": 6775,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fixtureCancelFuseProfile, fixtureProfile } from './fixture-profiles.mjs';
 import { createJournal } from './journal.mjs';
@@ -32,8 +33,10 @@ function fixture(t, name, terms) {
   };
   state.move(10, 'fixture-frontier', 5);
   const read = () => state.view;
-  state.journal = createJournal(join(scratch, `guards-${name}.sqlite`), {
-    policy: terms, clock: () => 10_000,
+  state.path = join(scratch, `guards-${name}.sqlite`);
+  state.now = 10_000;
+  state.journal = createJournal(state.path, {
+    policy: terms, clock: () => state.now,
     readFixtureAnchor: read, readFixtureAccountFrontier: read, readFixtureProviderPlasma: read,
   });
   t.after(() => state.journal.close());
@@ -43,7 +46,7 @@ function fixture(t, name, terms) {
       paymentId: order.paymentId, network, receiver, amountMsat: order.amountMsat, settledAt: order.createdAt,
     });
   };
-  state.guarded = () => ({ requiresPreparedPayload: true, accountFrontier: state.view });
+  state.guarded = () => ({ requiresPreparedPayload: true, accountFrontier: state.view, plasmaPrice: state.view.nextFusionPrice });
   return state;
 }
 
@@ -88,8 +91,8 @@ test('one Fuse grant binds one payload at its signed price and one matching deli
   const { orderId, beneficiary } = order;
   const fuseId = 'fixture-signing-fuse';
   assert.equal(f.journal.beginFulfillment(orderId, fuseId, f.guarded()).executionAuthorized, true);
-  assert.equal(f.journal.checkFuseSigningFrontier(orderId, f.view), true);
-  assert.equal(f.journal.checkFuseSigningFrontier(orderId, f.view), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(orderId, fuseId, f.view), true);
+  assert.equal(f.journal.checkFuseSigningFrontier(orderId, fuseId, f.view), false);
 
   const terms = { ...originalTerms(order, fuseId), beneficiary };
   const signed = envelope(f.journal.readFusePreparation(orderId), terms);
@@ -116,6 +119,72 @@ test('one Fuse grant binds one payload at its signed price and one matching deli
   assert.equal(f.journal.observeDelivery(delivery).job, 'delivered');
 });
 
+test('a Fuse block that was never cleared for signing can be replaced when the price or the frontier moves', (t) => {
+  const f = fixture(t, 'replaced', providerPolicy);
+  const order = f.buy('replaced');
+  const { orderId } = order;
+  const begin = (fuseId, plasmaPrice, replaces) =>
+    f.journal.beginFulfillment(orderId, fuseId, { ...f.guarded(), plasmaPrice, replaces });
+  const sign = (fuseId) => f.journal.checkFuseSigningFrontier(orderId, fuseId, f.view);
+  const [first, second, third, fourth] = ['first', 'second', 'third', 'fourth'].map((name) => `fixture-${name}-block`);
+  assert.equal(begin(first, 1_000).executionAuthorized, true);
+  // The block of the first Fuse carries too little Plasma once the price rises, so it can never be signed.
+  f.move(11, 'fixture-frontier', 5, 1_050);
+  assert.equal(sign(first), false);
+  const { plannedPlasma, providerPlasma } = f.journal.readFusePreparation(orderId);
+  assert.deepEqual([plannedPlasma, providerPlasma], [{ price: 1_000, amount: 52_500 }, null]);
+  for (const replaces of [undefined, 'fixture-other-block']) {
+    assert.deepEqual(begin(second, 1_050, replaces), { orderId, fuseId: first, executionAuthorized: false, status: 'unresolved' });
+  }
+  assert.equal(begin(first, 1_050, first).executionAuthorized, false);
+  assert.equal(begin(second, 1_049, first).status, 'account-held');
+  assert.equal(f.journal.readOrder(orderId).job, 'ready');
+
+  // A foreign block takes the account height. The next Fuse follows it and can still arrive in time.
+  assert.equal(begin(second, 1_050).executionAuthorized, true);
+  f.move(12, 'fixture-foreign-block', 6, 1_050);
+  assert.equal(sign(second), false);
+  assert.equal(f.journal.readFusePreparation(orderId).publicationState, 'conflicted');
+  // The charge of the planned price has to be covered, not only the one of the current price.
+  f.view.availablePlasma = 57_749;
+  assert.equal(begin(third, 1_100, second).status, 'account-held');
+  f.view.availablePlasma = 57_750;
+  assert.equal(begin(third, 1_100).executionAuthorized, true);
+  assert.deepEqual([sign(second), sign(third)], [false, true]);
+  assert.deepEqual(f.journal.readFusePreparation(orderId).providerPlasma, { price: 1_100, amount: 57_750 });
+  assert.equal(begin(fourth, 1_100, third).fuseId, third);
+  const terms = { ...originalTerms(order, third), beneficiary: order.beneficiary };
+  assert.equal(f.journal.authorizeFusePublication(orderId, envelope(f.journal.readFusePreparation(orderId), terms), f.view)
+    .publicationAuthorized, true);
+});
+
+test('a block is not replaced after the deadline, without recorded grants or for a price above the ceiling', (t) => {
+  const f = fixture(t, 'kept', { ...providerPolicy, maxFusionPrice: 1_100 });
+  const { orderId, deliveryDeadlineAt } = f.buy('kept');
+  const begin = (journal, id, fuseId, options) => journal.beginFulfillment(id, fuseId, { ...f.guarded(), ...options });
+  assert.equal(begin(f.journal, orderId, 'fixture-costly-block', { plasmaPrice: 1_101 }).status, 'account-held');
+  assert.equal(begin(f.journal, orderId, 'fixture-kept-block').executionAuthorized, true);
+  // An operation from before v24 has no planned price. It is not signed, but its block can be replaced.
+  const legacy = new DatabaseSync(f.path);
+  legacy.exec('UPDATE fuse_frontiers SET planned_price = NULL;');
+  legacy.close();
+  f.move(11, 'fixture-frontier', 5, 1_050);
+  f.now = deliveryDeadlineAt;
+  assert.equal(begin(f.journal, orderId, 'fixture-late-block', { replaces: 'fixture-kept-block' }).fuseId, 'fixture-kept-block');
+  f.now -= 1;
+  assert.equal(f.journal.checkFuseSigningFrontier(orderId, 'fixture-kept-block', f.view), false);
+  assert.throws(() => begin(f.journal, orderId, 'fixture-priced-block', { replaces: 'fixture-kept-block', plasmaPrice: undefined }),
+    /needs the plasmaPrice/);
+  assert.equal(begin(f.journal, orderId, 'fixture-priced-block', { replaces: 'fixture-kept-block' }).executionAuthorized, true);
+  assert.equal(f.journal.checkFuseSigningFrontier(orderId, 'fixture-priced-block', f.view), true);
+  assert.equal(f.journal.readFusePreparation(orderId).providerPlasma.price, 1_050);
+
+  const plain = fixture(t, 'kept-ordinary', { ...providerPolicy, requireProviderPlasma: false });
+  const other = plain.buy('kept-ordinary');
+  assert.equal(begin(plain.journal, other.orderId, 'fixture-first-block').executionAuthorized, true);
+  assert.equal(begin(plain.journal, other.orderId, 'fixture-next-block', { replaces: 'fixture-first-block' }).fuseId, 'fixture-first-block');
+});
+
 test('cancellation waits for eligibility and a return block cannot serve another order in the other role', (t) => {
   const f = fixture(t, 'reclaim', policy);
   const reclaim = (label, returnId, receiveId) => {
@@ -140,7 +209,7 @@ test('cancellation waits for eligibility and a return block cannot serve another
 test('each recovery step signs its own payload and each return belongs to one order', (t) => {
   const f = fixture(t, 'returns', providerPolicy);
   const sign = (operation, orderId, terms, payload) => {
-    assert.equal(f.journal[`check${operation}SigningFrontier`](orderId, f.view), true);
+    assert.equal(f.journal[`check${operation}SigningFrontier`](orderId, terms.receiveId ?? terms.cancelId ?? terms.fuseId, f.view), true);
     return envelope(f.journal[`read${operation}Preparation`](orderId), { ...terms, operation }, payload);
   };
   const cancelled = (label, start) => {
@@ -164,7 +233,8 @@ test('each recovery step signs its own payload and each return belongs to one or
     return { orderId, cancelTerms, evidence: { ...f.view, ...published(cancellation) }, cancelHeight: f.view.height };
   };
   const begin = ({ cancelTerms, evidence, cancelHeight }, returnId, receiveId) =>
-    f.journal.beginReturnReceive({ ...cancelTerms, receiver, returnId, receiveId, cancelHeight }, evidence, f.view);
+    f.journal.beginReturnReceive({ ...cancelTerms, receiver, returnId, receiveId, cancelHeight }, evidence, f.view,
+      { plasmaPrice: f.view.nextFusionPrice });
 
   const a = cancelled('returns-a', 5);
   const [returnId, receiveId] = ['fixture-return-a', 'fixture-receive-a'];

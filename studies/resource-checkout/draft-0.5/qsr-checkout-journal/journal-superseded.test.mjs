@@ -25,10 +25,10 @@ const providerPolicy = { ...guardedPolicy, requireProviderPlasma: true };
 function fixture(t, name, terms) {
   const path = join(scratch, `superseded-${name}.sqlite`);
   const chain = { branch: '', height: 10, frontierId: 'fixture-frontier', frontierHeight: 5 };
-  const f = { path, chain, now: 10_000 };
+  const f = { path, chain, now: 10_000, price: 1_000 };
   f.view = () => ({
     ...chain, chainId, owner, anchorId: `fixture-anchor-${chain.branch}${chain.height}`, momentumVersion: 2,
-    nextFusionPrice: 1_000, availablePlasma: 5_000_000,
+    nextFusionPrice: f.price, availablePlasma: 5_000_000,
   });
   const readFixtureAnchor = () => {
     if (f.anchorMissing) throw new Error('no anchor');
@@ -48,6 +48,7 @@ function fixture(t, name, terms) {
       const legacy = new DatabaseSync(path);
       if (previousVersion < 16) legacy.exec('DROP TABLE superseded_operations;');
       legacy.exec(`DROP TABLE settlement_approvals; DROP TABLE canceled_invoices; DROP TABLE failed_payouts;
+        ${['fuse', 'cancel', 'receive'].map((step) => `ALTER TABLE ${step}_frontiers DROP COLUMN planned_price;`).join(' ')}
         PRAGMA user_version = ${previousVersion};`);
       legacy.close();
       const { schemaVersion, order } = readReconciliation(path, { orderId });
@@ -84,13 +85,14 @@ function fixture(t, name, terms) {
     });
   f.supersede = (order, operation, observation) =>
     f.journal.recordSupersededOperation({ orderId: order.orderId, operation }, observation);
-  f.guarded = () => ({ requiresPreparedPayload: true, accountFrontier: f.view() });
+  f.guarded = () => ({ requiresPreparedPayload: true, accountFrontier: f.view(), plasmaPrice: f.price });
   f.sign = (operation, order, fields, payload = Buffer.from(JSON.stringify({ operation, ...fields }))) => {
     const { accountFrontier, providerPlasma } = f.journal[`read${operation}Preparation`](order.orderId);
     return { ...fields, accountFrontier, providerPlasma, payload, payloadSha256: createHash('sha256').update(payload).digest('hex') };
   };
   f.publish = (operation, order, fields) => {
-    assert.equal(f.journal[`check${operation}SigningFrontier`](order.orderId, f.view()), true);
+    assert.equal(f.journal[`check${operation}SigningFrontier`](
+      order.orderId, fields.receiveId ?? fields.cancelId ?? fields.fuseId, f.view()), true);
     const signed = f.sign(operation, order, fields);
     assert.equal(f.journal[`authorize${operation}Publication`](order.orderId, signed, f.view()).publicationAuthorized, true);
     return signed;
@@ -142,7 +144,7 @@ function fixture(t, name, terms) {
     return { ...order, signed, fields: { ...f.cancelFields(order, cancelId), returnId: `${cancelId}-return`, cancelHeight } };
   };
   f.beginReceive = (order, receiveId, frontier = f.view()) =>
-    f.journal.beginReturnReceive({ ...order.fields, receiver, receiveId }, f.refund(order), frontier);
+    f.journal.beginReturnReceive({ ...order.fields, receiver, receiveId }, f.refund(order), frontier, { plasmaPrice: f.price });
   f.seen = (order, { id, momentumHeight: height }, own) => f.refund(order, {
     id, returnId: order.fields.returnId, owner, token: qsrToken, allocationUnits: lot, height, state: 'spendable',
     payloadSha256: own?.payloadSha256, accountFrontier: own?.accountFrontier,
@@ -164,13 +166,13 @@ test('a Fuse whose account height holds another deep block frees its lot and the
   const f = fixture(t, 'fuse', providerPolicy);
   const order = f.start('replaced');
   const { orderId, beneficiary, fuseId, amountMsat, terms } = order;
-  assert.equal(f.journal.checkFuseSigningFrontier(orderId, f.view()), true);
+  assert.equal(f.journal.checkFuseSigningFrontier(orderId, fuseId, f.view()), true);
   const signed = f.sign('Fuse', order, { ...terms, beneficiary });
   const original = f.view();
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(15, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 23);
+  assert.equal(readReconciliation(f.path).schemaVersion, 25);
 
   f.chain.height = block.momentumHeight + depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /missed delivery deadline/);
@@ -225,7 +227,7 @@ test('a superseded cancellation starts again under a new identity and recovers t
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeCancelPublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(14, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 22);
+  assert.equal(readReconciliation(f.path).schemaVersion, 24);
   f.chain.height += depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /no open operation/);
   assert.equal(f.supersede(order, 'CancelFuse', f.see(block)).operationId, first);
@@ -235,7 +237,7 @@ test('a superseded cancellation starts again under a new identity and recovers t
   const second = 'fixture-second-cancel';
   assert.throws(() => f.beginCancel(order, first), /already superseded/);
   assert.equal(f.beginCancel(order, second).executionAuthorized, true);
-  assert.equal(f.journal.checkCancelSigningFrontier(orderId, f.view()), true);
+  assert.equal(f.journal.checkCancelSigningFrontier(orderId, second, f.view()), true);
   const reused = f.sign('Cancel', order, f.cancelFields(order, second), signed.payload);
   assert.equal(f.journal.authorizeCancelPublication(orderId, reused, f.view()), null);
   const fresh = f.sign('Cancel', order, f.cancelFields(order, second));
@@ -257,7 +259,7 @@ for (const [name, terms] of [['provider-receive', providerPolicy], ['receive', g
     assert.equal(f.supersede(order, 'Receive', f.see(foreign)).operationId, null);
     assert.equal(f.beginReceive(order, 'fixture-receive-a1', behind), null);
     assert.equal(f.beginReceive(order, 'fixture-receive-a1').executionAuthorized, true);
-    assert.equal(f.journal.checkReceiveSigningFrontier(order.orderId, f.view()), true);
+    assert.equal(f.journal.checkReceiveSigningFrontier(order.orderId, 'fixture-receive-a1', f.view()), true);
     const next = f.extend('fixture-next-foreign-block');
     f.chain.height += depth;
     assert.equal(f.supersede(order, 'Receive', f.see(next)).operationId, 'fixture-receive-a1');
@@ -303,7 +305,7 @@ test('paired observers must agree on the superseding block at the current anchor
   assert.equal(f.supersede(order, 'Fuse', earlier), null);
   assert.deepEqual(f.supersede(order, 'Fuse', agree()).observerIds, observerIds);
   assert.equal(f.journal.readOrder(order.orderId).inventory, 'released');
-  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, original), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, order.fuseId, original), false);
 });
 
 test('a superseded cancellation keeps its paired authorization as evidence and can be authorized again', (t) => {
@@ -407,7 +409,7 @@ test('a cancellation is neither signed nor published while the chain is below it
   const signed = f.sign('Cancel', order, f.cancelFields(order, 'fixture-early-cancel'));
   const publish = () => f.journal.authorizeCancelPublication(orderId, signed, f.view()).publicationAuthorized;
   f.chain.height = eligibleHeight - 1;
-  assert.deepEqual([f.journal.checkCancelSigningFrontier(orderId, f.view()), publish()], [false, false]);
+  assert.deepEqual([f.journal.checkCancelSigningFrontier(orderId, 'fixture-early-cancel', f.view()), publish()], [false, false]);
   f.anchorMissing = true;
   assert.equal(publish(), false);
   f.anchorMissing = false;
@@ -444,6 +446,56 @@ test('a clock that steps back adds no second claim to a missed delivery', (t) =>
   assert.deepEqual([job, liability, f.journal.snapshot().liabilities], ['delivered', 'delivery-timeout', 1]);
 });
 
+test('a replacement never revives an order that is closed or claimed', (t) => {
+  const f = fixture(t, 'closed', providerPolicy);
+  const order = f.start('closed');
+  const { orderId, fuseId } = order;
+  const replace = () => f.journal.beginFulfillment(orderId, 'fixture-revived-fuse', { ...f.guarded(), replaces: fuseId });
+  const block = f.extend('fixture-foreign-block');
+  f.chain.height += depth;
+  f.now = order.deliveryDeadlineAt;
+  f.supersede(order, 'Fuse', f.see(block));
+  // The clock steps back below the deadline. The claim and the freed lot still count.
+  f.now -= 1;
+  assert.deepEqual(replace(), { orderId, fuseId, executionAuthorized: false, status: 'unresolved' });
+  assert.equal(f.approve(order, 'delivery-timeout', order.amountMsat), true);
+  assert.equal(f.start('closed-next').job, 'ready');
+});
+
+test('a recovery block that was never cleared for signing can be replaced', (t) => {
+  const f = fixture(t, 'recovery-block', { ...providerPolicy, observationReaders: observerIds });
+  const order = f.deliver('recovery-block');
+  const { orderId } = order;
+  const begin = (cancelId, options) => f.journal.beginCancellation({ ...order.terms, receiver, cancelId, height: f.chain.height },
+    { ...f.guarded(), sourceObservation: f.fusion(order), ...options }).executionAuthorized;
+  assert.equal(begin('fixture-first-cancel'), true);
+  f.price = 1_050;
+  assert.equal(f.journal.checkCancelSigningFrontier(orderId, 'fixture-first-cancel', f.view()), false);
+  assert.equal(begin('fixture-second-cancel'), false);
+  assert.equal(begin('fixture-second-cancel', { replaces: 'fixture-first-cancel', plasmaPrice: 1_100 }), true);
+  assert.equal(f.journal.readCancelPreparation(orderId).plannedPlasma.price, 1_100);
+  const signed = f.publish('Cancel', order, f.cancelFields(order, 'fixture-second-cancel'));
+  assert.equal(begin('fixture-third-cancel', { replaces: 'fixture-second-cancel' }), false);
+  const before = f.view();
+  const confirm = (returnId) => {
+    const { momentumHeight: cancelHeight } = f.extend('fixture-second-cancel');
+    return { ...order, signed, fields: { ...f.cancelFields(order, 'fixture-second-cancel'), returnId, cancelHeight } };
+  };
+  const receive = (canceled, receiveId, options) => f.journal.beginReturnReceive({ ...canceled.fields, receiver, receiveId },
+    f.refund(canceled), f.view(), { plasmaPrice: f.price, ...options })?.executionAuthorized ?? null;
+  const lost = confirm('fixture-first-return');
+  assert.equal(receive(lost, 'fixture-first-receive'), true);
+  // The cancellation is confirmed again, so its refund is another block. The receive was not signed yet.
+  f.rollBack(before);
+  const canceled = confirm('fixture-second-return');
+  assert.equal(receive(canceled, 'fixture-second-receive'), null);
+  assert.equal(receive(canceled, 'fixture-second-receive', { replaces: 'fixture-first-receive', plasmaPrice: 1_100 }), true);
+  assert.equal(f.journal.readReceivePreparation(orderId).plannedPlasma.price, 1_100);
+  const own = f.publish('Receive', order, { ...canceled.fields, receiveId: 'fixture-second-receive' });
+  assert.equal(receive(canceled, 'fixture-third-receive', { replaces: 'fixture-second-receive' }), false);
+  assert.equal(f.reclaim(canceled, f.extend('fixture-second-receive'), own), 'recovered');
+});
+
 for (const [name, terms] of [['evidence', guardedPolicy], ['provider-evidence', providerPolicy]]) {
   test(`contract facts from a single observer have to prove each step (${name})`, (t) => {
     const f = fixture(t, name, terms);
@@ -467,7 +519,8 @@ for (const [name, terms] of [['evidence', guardedPolicy], ['provider-evidence', 
     const canceled = f.cancel(order, cancelId);
     const refund = (fields) => ({ ...f.refund(canceled), ...fields });
     const receiveId = `fixture-${name}-receive`;
-    const receive = (evidence) => f.journal.beginReturnReceive({ ...canceled.fields, receiver, receiveId }, evidence, f.view());
+    const receive = (evidence) => f.journal.beginReturnReceive({ ...canceled.fields, receiver, receiveId }, evidence, f.view(),
+      { plasmaPrice: f.price });
     for (const fields of [{ returnSend: null }, { contract: { ...f.refund(canceled).contract, state: 'rejected' } },
       { returnSend: { ...f.refund(canceled).returnSend, id: 'fixture-other-return' } }]) assert.equal(receive(refund(fields)), null);
     assert.equal(receive(refund()).executionAuthorized, true);
@@ -625,7 +678,7 @@ test('a view behind the recorded account frontier withholds authority without re
   const order = f.start('behind');
   const { frontierId, frontierHeight } = f.chain;
   const behind = { ...f.view(), frontierId: 'fixture-earlier-block', frontierHeight: frontierHeight - 1 };
-  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, behind), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, order.fuseId, behind), false);
   const signed = f.sign('Fuse', order, { ...order.terms, beneficiary: order.beneficiary });
   assert.equal(f.journal.authorizeFusePublication(order.orderId, signed, behind).publicationAuthorized, false);
   assert.equal(f.journal.readFusePreparation(order.orderId).publicationState, 'pending');
@@ -636,6 +689,6 @@ test('a view behind the recorded account frontier withholds authority without re
   const replaced = { ...other.view(), frontierId: 'fixture-other-block' };
   assert.equal(replaced.frontierHeight, frontierHeight);
   assert.notEqual(replaced.frontierId, frontierId);
-  assert.equal(other.journal.checkFuseSigningFrontier(waiting.orderId, replaced), false);
+  assert.equal(other.journal.checkFuseSigningFrontier(waiting.orderId, waiting.fuseId, replaced), false);
   assert.equal(other.journal.readFusePreparation(waiting.orderId).publicationState, 'conflicted');
 });

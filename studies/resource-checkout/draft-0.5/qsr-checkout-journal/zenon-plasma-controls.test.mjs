@@ -58,7 +58,7 @@ function publish(journal, operation, orderId, terms, view) {
 }
 
 function authorize(journal, operation, orderId, terms, view) {
-  assert.equal(journal[`check${operation}SigningFrontier`](orderId, view), true);
+  assert.equal(journal[`check${operation}SigningFrontier`](orderId, terms.receiveId ?? terms.cancelId ?? terms.fuseId, view), true);
   return publish(journal, operation, orderId, terms, view);
 }
 
@@ -71,10 +71,10 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
   const second = f.journal.quote(identities('ceiling-b'));
   for (const order of [first, second]) settle(f.journal, order);
   const fuseId = 'fixture-original-fuse';
-  const start = (orderId, id) => f.journal.beginFulfillment(orderId, id, { accountFrontier: view, requiresPreparedPayload: true });
+  const start = (orderId, id) => f.journal.beginFulfillment(orderId, id, { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true });
   assert.equal(start(first.orderId, fuseId).executionAuthorized, true);
   view = pricedAnchor(11, 1_500, 'fixture-frontier', 5);
-  assert.equal(f.journal.checkFuseSigningFrontier(first.orderId, view), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(first.orderId, fuseId, view), false);
   assert.equal(f.journal.readFusePreparation(first.orderId).providerPlasma, null);
   f.reopen();
   assert.deepEqual(start(first.orderId, 'fixture-replacement-fuse'), {
@@ -98,7 +98,7 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
   assert.equal(f.journal.readFusePreparation(second.orderId), null);
   const cancelId = 'fixture-original-cancel';
   assert.equal(f.journal.beginCancellation({ ...terms, receiver, cancelId, height: view.height }, {
-    accountFrontier: view, requiresPreparedPayload: true, sourceObservation: view,
+    accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true, sourceObservation: view,
   }).executionAuthorized, true);
   const { plasmaContract, qsrToken } = fixtureCancelFuseProfile;
   const cancellation = authorize(f.journal, 'Cancel', first.orderId, {
@@ -108,7 +108,7 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
   view = pricedAnchor(cancelHeight, 1_500, cancelId, 7);
   const receiveId = 'fixture-original-return-receive';
   const returned = { ...terms, receiver, cancelId, returnId: 'fixture-original-return', receiveId, cancelHeight };
-  assert.equal(f.journal.beginReturnReceive(returned, { ...view, ...cancellation }, view).executionAuthorized, true);
+  assert.equal(f.journal.beginReturnReceive(returned, { ...view, ...cancellation }, view, { plasmaPrice: view.nextFusionPrice }).executionAuthorized, true);
   const receive = authorize(f.journal, 'Receive', first.orderId, { ...returned, eligibleHeight, plasmaContract, qsrToken }, view);
   assert.equal(f.journal.observeReclaim({
     ...returned, ...cancellation, receivePayloadSha256: receive.payloadSha256, receiveAccountFrontier: receive.accountFrontier,
@@ -117,7 +117,7 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
   const report = readReconciliation(f.path);
   assert.deepEqual(report.providerAccount, { status: 'idle' });
   assert.equal(report.inventory.committedUnits, 12);
-  assert.equal(report.schemaVersion, 23);
+  assert.equal(report.schemaVersion, 25);
 });
 
 test('a Fuse without signing authority times out into a refundable liability and frees the provider account', (t) => {
@@ -129,11 +129,11 @@ test('a Fuse without signing authority times out into a refundable liability and
   });
   const moved = f.journal.quote(identities('unsigned-frontier'));
   const priced = f.journal.quote(identities('unsigned-price'));
-  const start = (orderId, id) => f.journal.beginFulfillment(orderId, id, { accountFrontier: view, requiresPreparedPayload: true });
+  const start = (orderId, id) => f.journal.beginFulfillment(orderId, id, { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true });
   settle(f.journal, moved);
   assert.equal(start(moved.orderId, 'fixture-unsigned-fuse-a').executionAuthorized, true);
   view = pricedAnchor(11, 1_100, 'fixture-intervening-block', 6);
-  assert.equal(f.journal.checkFuseSigningFrontier(moved.orderId, view), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(moved.orderId, 'fixture-unsigned-fuse-a', view), false);
   assert.equal(f.journal.readFusePreparation(moved.orderId).publicationState, 'conflicted');
   now = 60_000;
   assert.equal(settle(f.journal, priced).deliveryDeadlineAt, 180_000);
@@ -147,15 +147,15 @@ test('a Fuse without signing authority times out into a refundable liability and
   f.reopen();
   assert.deepEqual(f.journal.recordDeliveryTimeout(moved.orderId), expired);
   assert.equal(f.journal.readFusePreparation(moved.orderId), null);
-  assert.equal(f.journal.checkFuseSigningFrontier(moved.orderId, view), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(moved.orderId, 'fixture-unsigned-fuse-a', view), false);
   assert.throws(() => start(moved.orderId, 'fixture-unsigned-fuse-c'), /no fulfillment job/);
 
   assert.equal(start(priced.orderId, 'fixture-unsigned-fuse-b').executionAuthorized, true);
   view = pricedAnchor(12, 1_500, 'fixture-intervening-block', 6);
-  assert.equal(f.journal.checkFuseSigningFrontier(priced.orderId, view), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(priced.orderId, 'fixture-unsigned-fuse-b', view), false);
   view = pricedAnchor(13, 1_100, 'fixture-intervening-block', 6);
   now = 180_000;
-  assert.equal(f.journal.checkFuseSigningFrontier(priced.orderId, view), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(priced.orderId, 'fixture-unsigned-fuse-b', view), false);
   assert.equal(f.journal.readFusePreparation(priced.orderId).providerPlasma, null);
   assert.equal(f.journal.recordDeliveryTimeout(priced.orderId).liability, 'delivery-timeout');
 
@@ -181,8 +181,8 @@ test('recorded signing authority keeps the lot and account held until the origin
   const { orderId, beneficiary } = order;
   now = settle(f.journal, order).deliveryDeadlineAt - 1;
   const fuseId = 'fixture-authority-fuse';
-  assert.equal(f.journal.beginFulfillment(orderId, fuseId, { accountFrontier: view, requiresPreparedPayload: true }).executionAuthorized, true);
-  assert.equal(f.journal.checkFuseSigningFrontier(orderId, view), true);
+  assert.equal(f.journal.beginFulfillment(orderId, fuseId, { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true }).executionAuthorized, true);
+  assert.equal(f.journal.checkFuseSigningFrontier(orderId, fuseId, view), true);
   now += 3_600_000;
   f.reopen();
   assert.equal(f.journal.readFusePreparation(orderId).payload, null);
@@ -210,13 +210,13 @@ test('a journal that does not record signing authority keeps the Fuse held past 
   const f = database(t, 'frontier-only', { ...policy, requireFuseFrontier: true }, { clock: () => now });
   const order = f.journal.quote(identities('frontier-only'));
   now = settle(f.journal, order).deliveryDeadlineAt - 1;
-  f.journal.beginFulfillment(order.orderId, 'fixture-frontier-only-fuse', { accountFrontier: view, requiresPreparedPayload: true });
-  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, view), true);
+  f.journal.beginFulfillment(order.orderId, 'fixture-frontier-only-fuse', { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true });
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, 'fixture-frontier-only-fuse', view), true);
   now += 1;
   const { payload: stored, accountFrontier } = f.journal.readFusePreparation(order.orderId);
   assert.equal(stored, null);
   assert.equal(f.journal.recordDeliveryTimeout(order.orderId).job, 'unresolved');
-  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, view), false);
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, 'fixture-frontier-only-fuse', view), false);
 
   const payload = Buffer.from('signed before the frontier moved');
   const envelope = {
@@ -296,7 +296,7 @@ test('settled LND replay reports the shortfall, keeps its lot committed and free
   assert.deepEqual(observe(), { status: 'job-recorded', orderId, job: 'ready' });
 
   const fuseId = 'fixture-shortfall-fuse';
-  const work = f.journal.beginFulfillment(orderId, fuseId, { requiresPreparedPayload: true, accountFrontier: view });
+  const work = f.journal.beginFulfillment(orderId, fuseId, { requiresPreparedPayload: true, accountFrontier: view, plasmaPrice: view.nextFusionPrice });
   assert.equal(work.executionAuthorized, true);
   const terms = { chainId, owner, orderId, fuseId, allocationUnits, beneficiary, minEligibleHeight };
   const publication = authorize(f.journal, 'Fuse', orderId, terms, view);
@@ -341,7 +341,7 @@ test('settled LND replay reports the shortfall, keeps its lot committed and free
   // The next paid order proceeds, but not with the Plasma that an eligible lot needs for its own recovery.
   const next = f.journal.quote(identities('after-shortfall'));
   settle(f.journal, next);
-  const guarded = () => ({ requiresPreparedPayload: true, accountFrontier: view });
+  const guarded = () => ({ requiresPreparedPayload: true, accountFrontier: view, plasmaPrice: view.nextFusionPrice });
   const start = (height) => {
     view = { ...pricedAnchor(height, 1_100, fuseId, 6), availablePlasma: 57_750 };
     return f.journal.beginFulfillment(next.orderId, 'fixture-next-fuse', guarded()).status;
@@ -436,7 +436,7 @@ test('buyer coverage, receive deadlines, reuse rejection and agreements reconcil
   }
 });
 
-test('v13 provider database upgrades to v23 and retains its original guarded settlement', (t) => {
+test('v13 provider database upgrades to v25 and retains its original guarded settlement', (t) => {
   let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
   const f = database(t, 'upgrade', providerPolicy, {
     readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
@@ -455,6 +455,9 @@ test('v13 provider database upgrades to v23 and retains its original guarded set
       DROP TABLE settlement_approvals;
       DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
+      ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
+      ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
+      ALTER TABLE receive_frontiers DROP COLUMN planned_price;
       PRAGMA user_version = 13;
     `);
   } finally {
@@ -462,10 +465,10 @@ test('v13 provider database upgrades to v23 and retains its original guarded set
   }
   assert.equal(readReconciliation(f.path).schemaVersion, 13);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 23);
+  assert.equal(readReconciliation(f.path).schemaVersion, 25);
   view = pricedAnchor(11, 1_100, 'fixture-frontier', 5);
-  const work = f.journal.beginFulfillment(order.orderId, 'fixture-prior-fuse', { accountFrontier: view, requiresPreparedPayload: true });
+  const work = f.journal.beginFulfillment(order.orderId, 'fixture-prior-fuse', { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true });
   assert.equal(work.executionAuthorized, true);
-  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, view), true);
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, 'fixture-prior-fuse', view), true);
   assert.deepEqual(f.journal.readFusePreparation(order.orderId).providerPlasma, { price: 1_100, amount: 57_750 });
 });

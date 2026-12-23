@@ -1,5 +1,11 @@
 # Changelog
 
+## Draft 0.5.1 one block, one identity
+
+- Bind each operation to the Plasma price that its block was built for. The block hash covers the charge, but the journal fixed the identity first and could then grant another charge. The published block would have had a different identity, so its delivery could not be recorded.
+- Let a provider journal replace a block that was never cleared for signing. A Fuse can follow a moved account frontier or a higher price instead of ending in a refund.
+- Name the operation in every signing check. A worker with an outdated block could otherwise use up the grant of the current one. Journals upgrade to v24 and v25 for the planned price.
+
 ## Draft 0.5.1 evidence from a single observer
 
 - Check the contract result, the fusion entry, the refund and the receive that a single observer passes along. Until now the journal ignored them, even when they contradicted the reported step.

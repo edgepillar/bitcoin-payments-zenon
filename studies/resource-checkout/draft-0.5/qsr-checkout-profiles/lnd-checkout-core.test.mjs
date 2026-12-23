@@ -431,6 +431,9 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       DROP TABLE settlement_approvals;
       DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
+      ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
+      ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
+      ALTER TABLE receive_frontiers DROP COLUMN planned_price;
       PRAGMA user_version = 12;
     `);
   } finally {
@@ -439,7 +442,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 22);
+  assert.equal(report.schemaVersion, 24);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);
@@ -479,6 +482,9 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
       DROP TABLE new_liabilities;
       DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
+      ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
+      ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
+      ALTER TABLE receive_frontiers DROP COLUMN planned_price;
       PRAGMA user_version = 18;
     `);
   } finally {
@@ -488,7 +494,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
   assert.equal(readReconciliation(f.path).schemaVersion, 18);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 22);
+  assert.equal(readReconciliation(f.path).schemaVersion, 24);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   assert.equal(f.journal.beginCompensation(intent).executionAuthorized, false);
   assert.equal(f.journal.acceptSettlement({ ...settle(partial, 1), partial: true }).liability, 'underpaid');

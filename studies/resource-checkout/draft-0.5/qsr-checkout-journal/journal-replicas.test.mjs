@@ -70,6 +70,9 @@ if (!isMainThread) {
     const writer = new DatabaseSync(path);
     writer.exec(`PRAGMA busy_timeout = 5000; DROP TABLE settlement_approvals; DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
+      ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
+      ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
+      ALTER TABLE receive_frontiers DROP COLUMN planned_price;
       PRAGMA user_version = 17; BEGIN EXCLUSIVE;`);
 
     const threads = Array.from({ length: replicas }, () => new Worker(new URL(import.meta.url), { workerData: { path, shared } }));
@@ -85,7 +88,7 @@ if (!isMainThread) {
     writer.exec('COMMIT;');
     writer.close();
     assert.deepEqual(await opened, Array(replicas).fill({ value: 'open' }));
-    assert.equal(readReconciliation(path).schemaVersion, 23);
+    assert.equal(readReconciliation(path).schemaVersion, 25);
     const race = (request) => {
       turn += 1;
       const replies = answers();
@@ -117,9 +120,9 @@ if (!isMainThread) {
 
       const view = options(shared).readFixtureAccountFrontier();
       const { fuseId } = single(await race((index) => ['beginFulfillment', orderId, name('fuse', index), {
-        requiresPreparedPayload: true, accountFrontier: view,
+        requiresPreparedPayload: true, accountFrontier: view, plasmaPrice: 1_000,
       }]), ({ executionAuthorized }) => executionAuthorized, ({ value }) => assert.equal(value.status, 'unresolved'));
-      single(await race(() => ['checkFuseSigningFrontier', orderId, view]), (granted) => granted === true,
+      single(await race(() => ['checkFuseSigningFrontier', orderId, fuseId, view]), (granted) => granted === true,
         ({ value }) => assert.equal(value, false));
 
       const terms = { orderId, fuseId, chainId, owner, allocationUnits: lot };

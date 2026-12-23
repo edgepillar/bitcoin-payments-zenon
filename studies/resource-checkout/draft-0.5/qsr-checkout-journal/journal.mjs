@@ -12,8 +12,8 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-const schemaVersion = 22;
-const providerPlasmaSchemaVersion = 23;
+const schemaVersion = 24;
+const providerPlasmaSchemaVersion = 25;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
@@ -50,6 +50,7 @@ const liabilitySchema = `
 const taskDeadlineColumn = 'task_deadline_at INTEGER CHECK (task_deadline_at > created_at)';
 const paidAmountColumn = 'paid_msat INTEGER CHECK (paid_msat > 0)';
 const observedAtColumn = 'observed_at INTEGER CHECK (observed_at >= 0)';
+const plannedPriceColumn = 'planned_price INTEGER CHECK (planned_price >= 1000)';
 
 const shortfallSchema = `
   CREATE TABLE delivery_shortfalls (
@@ -175,7 +176,8 @@ const frontierSchema = ({ frontier, preparation }) => `
     frontier_id TEXT NOT NULL,
     frontier_height INTEGER NOT NULL CHECK (frontier_height > 0),
     publication_state TEXT NOT NULL DEFAULT 'pending'
-      CHECK (publication_state IN ('pending', 'conflicted', 'authorized'))
+      CHECK (publication_state IN ('pending', 'conflicted', 'authorized')),
+    ${plannedPriceColumn}
   ) STRICT;
 `;
 
@@ -534,9 +536,12 @@ function upgradeJournal(db) {
       ${canceledInvoiceSchema}
     `);
   }
+  if (version < 22) db.exec(failedPayoutSchema);
   if (version < schemaVersion) {
+    // Older versions than these create the tables above, with the column.
+    const existing = publications.filter((_, index) => version >= 6 + index).map(({ frontier }) => frontier);
     db.exec(`
-      ${failedPayoutSchema}
+      ${existing.map((frontier) => `ALTER TABLE ${frontier} ADD COLUMN ${plannedPriceColumn};`).join(' ')}
       PRAGMA user_version = ${accountsProviderPlasma(version) ? providerPlasmaSchemaVersion : schemaVersion};
     `);
   }
@@ -708,19 +713,25 @@ class Journal {
     return maxFusionPrice === null || (price !== undefined && price <= maxFusionPrice);
   }
 
-  #providerOperationPlasma(tables, observedFrontier, { signed, sourceObservation, protectEligibleReturns = false } = {}) {
+  // A block commits to the Plasma charge of one price, and that price has to cover the current one.
+  #providerOperationPlasma(tables, observedFrontier, price, { sourceObservation, protectEligibleReturns = false } = {}) {
     const budget = this.#readProviderBudget(observedFrontier);
-    if (!budget || (signed && signed.price < budget.price) ||
-        (protectEligibleReturns && !this.#fusionPriceAllowed(budget.price)) ||
+    if (!budget || price < budget.price || (protectEligibleReturns && !this.#fusionPriceAllowed(price)) ||
         (sourceObservation !== undefined && !matchesFixtureAnchor(sourceObservation, budget.anchor))) return null;
-    const charge = signed ? BigInt(signed.amount) : providerCharge(tables, budget.price);
+    const charge = providerCharge(tables, price);
     let needed = charge;
     if (protectEligibleReturns) {
       const recovery = providerCharge(cancelPublication, budget.price) + providerCharge(receivePublication, budget.price);
       needed += BigInt(this.#eligibleRecoveries(budget.anchor.height)) * recovery;
     }
     if (tables === cancelPublication) needed += providerCharge(receivePublication, budget.price);
-    return budget.available >= needed ? { price: signed?.price ?? budget.price, amount: Number(charge) } : null;
+    return budget.available >= needed ? { price, amount: Number(charge) } : null;
+  }
+
+  // A provider journal has to know the price that the caller built the block for. A guess could differ from the block.
+  #plannedPrice(plasmaPrice) {
+    requireCondition(plasmaPrice !== undefined, 'a provider journal needs the plasmaPrice that the block was built for');
+    return integer(plasmaPrice, 'plasmaPrice', Number(providerPriceScale));
   }
 
   #readTaskPrice(taskId, beneficiary) {
@@ -967,9 +978,14 @@ class Journal {
 
   // Only a provider Plasma journal records signing authority, so only it can prove that none was granted.
   // Other policies leave providerPlasma undefined and keep the hold.
-  #fuseNeverAuthorized(order) {
-    const { payload, providerPlasma } = this.readFusePreparation(order.orderId) ?? {};
-    return order.job === 'unresolved' && payload === null && providerPlasma === null;
+  #neverAuthorized(tables, orderId) {
+    const { payload, providerPlasma } = this.#readPreparation(tables, orderId) ?? {};
+    return payload === null && providerPlasma === null;
+  }
+
+  // A block can only be replaced under a new identity, by a caller that names the old one, and while no signature exists.
+  #mayReplace(tables, orderId, current, replaces, next) {
+    return replaces !== undefined && replaces === current && next !== current && this.#neverAuthorized(tables, orderId);
   }
 
   /** Record the customer's claim at a missed deadline. Release the lot only if no Fuse can have been signed. */
@@ -980,7 +996,7 @@ class Journal {
       requireCondition(['ready', 'unresolved'].includes(order.job) && order.liability === null,
         'delivery timeout requires a paid order without a verified delivery or an existing claim');
       requireCondition(this.#deliveryDeadlineReached(order), 'delivery deadline has not been established or reached');
-      if (order.job === 'ready' || this.#fuseNeverAuthorized(order)) {
+      if (order.job === 'ready' || this.#neverAuthorized(fusePublication, orderId)) {
         this.#deleteIntent(fusePublication, orderId);
         this.#setInventory(orderId, 'released');
       }
@@ -1103,13 +1119,24 @@ class Journal {
     });
   }
 
-  beginFulfillment(orderId, proposedFuseId, { requiresPreparedPayload = false, accountFrontier } = {}) {
+  /**
+   * Fix the block of one operation before it is signed. Its identity commits to the account frontier and to the Plasma
+   * charge, so the caller names the plasmaPrice that the block was built for. A block that was never cleared for signing
+   * can be replaced when the frontier or the price moved. The caller then names the old identity in replaces. It gives up
+   * the old block even if the new one is refused.
+   */
+  beginFulfillment(orderId, proposedFuseId, { requiresPreparedPayload = false, accountFrontier, plasmaPrice, replaces } = {}) {
     fixtureId(proposedFuseId, 'fuseId');
     requireCondition(typeof requiresPreparedPayload === 'boolean', 'Invalid preparation policy');
     return this.#write(() => {
       const order = this.#order(orderId);
       requireCondition(order.job !== null, 'order has no fulfillment job');
-      if (order.job !== 'ready') {
+      // Once the customer has a claim, the order never starts again. A closed one keeps its job only as a record.
+      if (order.job === 'unresolved' && order.liability === null && !this.#deliveryDeadlineReached(order) && this.#mayReplace(
+        fusePublication, orderId, order.fuseId, replaces, proposedFuseId)) {
+        this.#deleteIntent(fusePublication, orderId);
+        this.#db.prepare("INSERT INTO jobs (order_id, status) VALUES (?, 'ready')").run(orderId);
+      } else if (order.job !== 'ready') {
         return { orderId, fuseId: order.fuseId, executionAuthorized: false, status: order.job };
       }
       if (this.#deliveryDeadlineReached(order)) {
@@ -1128,23 +1155,23 @@ class Journal {
           return { orderId, fuseId: null, executionAuthorized: false, status: 'fusion-price-held' };
         }
       }
-      if (this.#policy.requireProviderPlasma &&
-          !this.#providerOperationPlasma(fusePublication, frontier, { protectEligibleReturns: true })) {
-        return { orderId, fuseId: null, executionAuthorized: false, status: 'account-held' };
-      }
+      const plan = this.#policy.requireProviderPlasma ?
+        this.#providerOperationPlasma(fusePublication, frontier, this.#plannedPrice(plasmaPrice), { protectEligibleReturns: true }) :
+        undefined;
+      if (plan === null) return { orderId, fuseId: null, executionAuthorized: false, status: 'account-held' };
       this.#requireNewOperation(proposedFuseId);
       this.#db.prepare("UPDATE jobs SET status = 'unresolved', fuse_id = ? WHERE order_id = ?")
         .run(proposedFuseId, orderId);
-      if (requiresPreparedPayload) this.#createPreparation(fusePublication, orderId, frontier);
+      if (requiresPreparedPayload) this.#createPreparation(fusePublication, orderId, frontier, plan);
       return { orderId, fuseId: proposedFuseId, executionAuthorized: true, status: 'unresolved' };
     });
   }
 
-  #createPreparation(tables, orderId, frontier) {
+  #createPreparation(tables, orderId, frontier, plan) {
     this.#db.prepare(`INSERT INTO ${tables.preparation} (order_id) VALUES (?)`).run(orderId);
     if (frontier) {
-      this.#db.prepare(`INSERT INTO ${tables.frontier} (order_id, frontier_id, frontier_height) VALUES (?, ?, ?)`)
-        .run(orderId, frontier.frontierId, frontier.frontierHeight);
+      this.#db.prepare(`INSERT INTO ${tables.frontier} (order_id, frontier_id, frontier_height, planned_price) VALUES (?, ?, ?, ?)`)
+        .run(orderId, frontier.frontierId, frontier.frontierHeight, plan?.price ?? null);
     }
   }
 
@@ -1162,7 +1189,8 @@ class Journal {
   #readPreparation(tables, orderId) {
     const row = this.#db.prepare(`
       SELECT p.payload, p.payload_sha256 AS payloadSha256,
-        f.frontier_id AS frontierId, f.frontier_height AS frontierHeight, f.publication_state AS publicationState
+        f.frontier_id AS frontierId, f.frontier_height AS frontierHeight, f.publication_state AS publicationState,
+        f.planned_price AS plannedPrice
       FROM ${tables.preparation} p LEFT JOIN ${tables.frontier} f ON f.order_id = p.order_id
       WHERE p.order_id = ?
     `).get(fixtureId(orderId, 'orderId'));
@@ -1177,9 +1205,10 @@ class Journal {
     if (this.#policy.requireProviderPlasma) {
       const signing = this.#db.prepare('SELECT price FROM provider_plasma_signing WHERE order_id = ? AND operation = ?')
         .get(orderId, tables.operation);
-      preparation.providerPlasma = signing ? {
-        price: signing.price, amount: integer(Number(providerCharge(tables, signing.price)), 'provider Plasma charge'),
-      } : null;
+      const plasmaTerms = (price) => (price == null ? null :
+        { price, amount: integer(Number(providerCharge(tables, price)), 'provider Plasma charge') });
+      preparation.plannedPlasma = plasmaTerms(row.plannedPrice);
+      preparation.providerPlasma = plasmaTerms(signing?.price);
     }
     return preparation;
   }
@@ -1214,32 +1243,39 @@ class Journal {
     return height !== null && height >= reclaimTerms(this.#order(orderId)).earliestHeight;
   }
 
-  #checkSigningFrontier(tables, orderId, observation) {
+  #checkSigningFrontier(tables, orderId, operationId, observation) {
+    fixtureId(operationId, 'operationId');
     return this.#write(() => {
       const preparation = this.#readPreparation(tables, orderId);
-      if (preparation?.payload !== null || !this.#checkFrontier(tables, orderId, preparation, observation)) return false;
+      const current = {
+        Fuse: this.readOrder(orderId)?.fuseId, CancelFuse: this.readCancellation(orderId),
+        Receive: this.readReturnReceive(orderId)?.receiveId,
+      }[tables.operation];
+      if (current !== operationId || preparation?.payload !== null ||
+          !this.#checkFrontier(tables, orderId, preparation, observation)) return false;
       // A Fuse without stored bytes is no longer signed once its deadline has passed. Its payment may be refunded.
       if (tables === fusePublication && this.#deliveryDeadlineReached(this.#order(orderId))) return false;
       if (tables === cancelPublication && !this.#cancellationDue(orderId)) return false;
       if (!this.#policy.requireProviderPlasma) return true;
-      if (preparation.providerPlasma !== null) return false;
-      const terms = this.#providerOperationPlasma(tables, observation);
+      // An operation from before v24 has no planned price. Its block may not carry the charge that is due, so replace it.
+      if (preparation.providerPlasma !== null || preparation.plannedPlasma === null) return false;
+      const terms = this.#providerOperationPlasma(tables, observation, preparation.plannedPlasma.price);
       if (!terms || (tables === fusePublication && !this.#fusionPriceAllowed(terms.price))) return false;
       this.#db.prepare('INSERT INTO provider_plasma_signing VALUES (?, ?, ?)').run(orderId, tables.operation, terms.price);
       return true;
     });
   }
 
-  checkFuseSigningFrontier(orderId, observation) {
-    return this.#checkSigningFrontier(fusePublication, orderId, observation);
+  checkFuseSigningFrontier(orderId, fuseId, observation) {
+    return this.#checkSigningFrontier(fusePublication, orderId, fuseId, observation);
   }
 
-  checkCancelSigningFrontier(orderId, observation) {
-    return this.#checkSigningFrontier(cancelPublication, orderId, observation);
+  checkCancelSigningFrontier(orderId, cancelId, observation) {
+    return this.#checkSigningFrontier(cancelPublication, orderId, cancelId, observation);
   }
 
-  checkReceiveSigningFrontier(orderId, observation) {
-    return this.#checkSigningFrontier(receivePublication, orderId, observation);
+  checkReceiveSigningFrontier(orderId, receiveId, observation) {
+    return this.#checkSigningFrontier(receivePublication, orderId, receiveId, observation);
   }
 
   #matchesPublicationOrder(tables, order, envelope) {
@@ -1296,7 +1332,7 @@ class Journal {
         matchesFixtureAccountFrontier(original.accountFrontier, observedFrontier);
       const publicationAuthorized = (repeated || this.#checkFrontier(tables, orderId, original, observedFrontier)) &&
         (tables !== cancelPublication || this.#cancellationDue(orderId)) &&
-        (!this.#policy.requireProviderPlasma || this.#providerOperationPlasma(tables, observedFrontier, { signed: terms }) !== null);
+        (!this.#policy.requireProviderPlasma || this.#providerOperationPlasma(tables, observedFrontier, terms.price) !== null);
       if (publicationAuthorized) {
         this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'authorized' WHERE order_id = ?`).run(orderId);
       }
@@ -1417,7 +1453,7 @@ class Journal {
   }
 
   beginCancellation({ orderId, fuseId, receiver, cancelId, height },
-    { requiresPreparedPayload = false, accountFrontier, sourceObservation } = {}) {
+    { requiresPreparedPayload = false, accountFrontier, sourceObservation, plasmaPrice, replaces } = {}) {
     fixtureId(fuseId, 'fuseId');
     fixtureId(cancelId, 'cancelId');
     integer(height, 'height', 0);
@@ -1429,7 +1465,10 @@ class Journal {
         receiver === fixtureProfile.receiver && cancelId !== fuseId,
       'cancellation does not match a confirmed fusion');
       const existing = this.readCancellation(orderId);
-      if (order.inventory === 'recovered' || existing !== null) {
+      if (this.#mayReplace(cancelPublication, orderId, existing, replaces, cancelId)) {
+        this.#deleteIntent(cancelPublication, orderId);
+        this.#forgetObservationAgreement(orderId, 'cancel-authorized');
+      } else if (order.inventory === 'recovered' || existing !== null) {
         return { cancelId: existing, executionAuthorized: false, inventory: order.inventory };
       }
       requireCondition(order.inventory === 'committed' && height >= terms.earliestHeight,
@@ -1441,8 +1480,9 @@ class Journal {
       if (this.#policy.requireCancelFrontier && (!requiresPreparedPayload || frontier === null)) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, frontierUnobserved: true };
       }
-      if (this.#policy.requireProviderPlasma && (!sourceObservation || sourceObservation.height !== height ||
-          !this.#providerOperationPlasma(cancelPublication, frontier, { sourceObservation }))) {
+      const plan = this.#policy.requireProviderPlasma && sourceObservation?.height === height ?
+        this.#providerOperationPlasma(cancelPublication, frontier, this.#plannedPrice(plasmaPrice), { sourceObservation }) : null;
+      if (this.#policy.requireProviderPlasma && plan === null) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, accountHeld: true };
       }
       const { facts, agreement } = this.#verifiedFacts(sourceObservation, 'Fuse', fuseId, projectFixtureFusion);
@@ -1453,7 +1493,7 @@ class Journal {
       this.#requireNewOperation(cancelId);
       this.#recordObservationAgreement(orderId, 'cancel-authorized', agreement);
       this.#db.prepare('INSERT INTO cancellations VALUES (?, ?)').run(orderId, cancelId);
-      if (requiresPreparedPayload) this.#createPreparation(cancelPublication, orderId, frontier);
+      if (requiresPreparedPayload) this.#createPreparation(cancelPublication, orderId, frontier, plan);
       return { cancelId, executionAuthorized: true, inventory: order.inventory };
     });
   }
@@ -1476,7 +1516,7 @@ class Journal {
   }
 
   beginReturnReceive({ orderId, fuseId, cancelId, receiver, returnId, receiveId, cancelHeight, allocationUnits },
-    cancellationEvidence = {}, observedFrontier) {
+    cancellationEvidence = {}, observedFrontier, { plasmaPrice, replaces } = {}) {
     if (!this.#policy.requireReturnReceive) return null;
     fixtureId(returnId, 'returnId');
     fixtureId(receiveId, 'receiveId');
@@ -1501,7 +1541,10 @@ class Journal {
         if (send?.returnId !== returnId || send.cancelHeight !== cancelHeight) return null;
       }
       const existing = this.readReturnReceive(orderId);
-      if (existing) {
+      if (this.#mayReplace(receivePublication, orderId, existing?.receiveId, replaces, receiveId)) {
+        this.#deleteIntent(receivePublication, orderId);
+        this.#forgetObservationAgreement(orderId, 'receive-authorized');
+      } else if (existing) {
         if (existing.returnId !== returnId || existing.cancelHeight !== cancelHeight) return null;
         return { ...existing, executionAuthorized: false };
       }
@@ -1512,8 +1555,9 @@ class Journal {
         (!cancelPredecessor || frontier.frontierHeight === cancelPredecessor.frontierHeight + 1) :
         frontier?.frontierHeight >= foreignHeight;
       if (!follows || this.#providerAccountHeld(orderId)) return null;
-      if (this.#policy.requireProviderPlasma &&
-          !this.#providerOperationPlasma(receivePublication, frontier, { sourceObservation: cancellationEvidence })) return null;
+      const plan = this.#policy.requireProviderPlasma ? this.#providerOperationPlasma(receivePublication, frontier,
+        this.#plannedPrice(plasmaPrice), { sourceObservation: cancellationEvidence }) : undefined;
+      if (plan === null) return null;
       requireCondition(returnId !== receiveId && ![fuseId, cancelId].includes(returnId) &&
         ![fuseId, cancelId].includes(receiveId), 'receive identity matches a recorded operation');
       const prior = this.#db.prepare(`
@@ -1526,7 +1570,7 @@ class Journal {
       this.#requireNewOperation(receiveId);
       this.#recordObservationAgreement(orderId, 'receive-authorized', agreement);
       this.#db.prepare('INSERT INTO return_receives VALUES (?, ?, ?, ?)').run(orderId, returnId, receiveId, cancelHeight);
-      this.#createPreparation(receivePublication, orderId, frontier);
+      this.#createPreparation(receivePublication, orderId, frontier, plan);
       return { returnId, receiveId, cancelHeight, executionAuthorized: true };
     });
   }

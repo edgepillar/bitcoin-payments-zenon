@@ -3,9 +3,9 @@
   "base_tree": "85764fd25b7b2988ceef22abb7fad4b26170caea",
   "files": [
     {
-      "bytes": 5598,
+      "bytes": 5648,
       "path": ".github/workflows/verify.yml",
-      "sha256": "7783e987085c08ac0f6245c632f2b338f1096e91d9e3abbd2916947168529a31"
+      "sha256": "e7be91e4b5b8164a4f5662e3ef8b5bcf4b3a00d764de732d06e88ca80fe91f4e"
     },
     {
       "bytes": 1053,
@@ -18,9 +18,9 @@
       "sha256": "6f95f8fc489786c9b6f4bde9b25229f39e964da78271b5cfbb43d60d14b8902a"
     },
     {
-      "bytes": 25797,
+      "bytes": 27734,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "0406fa0ced43907c7565202f4e1cca69338aec85c243c6fc3f05c5e5931a23cc"
+      "sha256": "ddc940d53f42f752bcb07edd3dae4ce613fc11c3c68dfd72f3a4665b6eb3bd73"
     },
     {
       "bytes": 17292,
@@ -45,7 +45,7 @@
     {
       "bytes": 8103,
       "path": "studies/resource-checkout/draft-0.5/evidence.json",
-      "sha256": "21eb327c5fac5b1e9c5528a11dd039932f22607f3784e471d657582a54e56bfb"
+      "sha256": "0c09d92db300a60ed6c9da474ee27054c7e6a91ec878d33fb845130a9e1a5485"
     },
     {
       "bytes": 5541,
@@ -58,29 +58,29 @@
       "sha256": "083cd9293b0545b60b566853eb0d9acfdc2c6f7cd128002c343e47df07c8a846"
     },
     {
-      "bytes": 12780,
+      "bytes": 17552,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-guards.test.mjs",
-      "sha256": "0883d1902de7d50d4adaaf5196ba6bd28bbea6d69ab588bfcebe9fe7049b29b5"
+      "sha256": "3f55b589e2550cd754b1faae93ddc017eaa1c0c1a1a84aec0af93e30b5142980"
     },
     {
-      "bytes": 33190,
+      "bytes": 35936,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-histories.test.mjs",
-      "sha256": "d6f8fc8e206e2890873b87cdac6823b3083bbab9b1f836020f4a1f9eb27acbd6"
+      "sha256": "20bc18b7e94b580fa6d385e7a65b68857b9851391db7c23b66ad3c32f7c14eb2"
     },
     {
-      "bytes": 8200,
+      "bytes": 8413,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-replicas.test.mjs",
-      "sha256": "e1da4b3bfa0c34ad782648c76caf03467356207fe2415043268ed5822013b494"
+      "sha256": "b049eb7bd16ed6d15e9f4981c97ce56c30e824b3a6690ebe0f112b33ea7469fa"
     },
     {
-      "bytes": 37394,
+      "bytes": 41070,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-superseded.test.mjs",
-      "sha256": "23ca3d123747dc8fd0f9e147233b2730bdcec54a0765ec2fb6881bd2b4c0e3bf"
+      "sha256": "d23a7f9042824a21867f21d5a19b95adbeeae58a90acd4ad4b7c1e4f85496dbf"
     },
     {
-      "bytes": 99916,
+      "bytes": 103409,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal.mjs",
-      "sha256": "b3527485d8c574902bff647b5e9556ffa6c7851d90284c0db543dc78642d793b"
+      "sha256": "44f43d5d9da3184fad5fdf04f91aa602e23ee3aa2b4bb6d2d7b8cfaff5ec52a8"
     },
     {
       "bytes": 7922,
@@ -118,9 +118,9 @@
       "sha256": "2617738a65e6f107b5928d083a9b76583f8bc999b90b550e33dc1f86728d422f"
     },
     {
-      "bytes": 26343,
+      "bytes": 27104,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/zenon-plasma-controls.test.mjs",
-      "sha256": "17eb087bc615978dec46b84a35bbffb049f33af549466b7c34df9cecc7042358"
+      "sha256": "df3b74591ac2455f7e3a0a5e79c09d9d3713092ab03014665ba5b5b55417b3cb"
     },
     {
       "bytes": 11004,
@@ -143,14 +143,14 @@
       "sha256": "bf6ff1edbd917187136d262dc5f2b2aa41113ba1e9273e674fb773da0ea60f01"
     },
     {
-      "bytes": 7709,
+      "bytes": 7853,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-native/qsr-provider-vm-replay.test.mjs",
-      "sha256": "08b494a9314443ece8767aec57d600442ccb1d66c43a54444724545a6d0a8751"
+      "sha256": "1e0e08f3453d023804f6ee35a03124f40edbc4640df861e52f3c0335bcfbaa2f"
     },
     {
-      "bytes": 27957,
+      "bytes": 28327,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-checkout-core.test.mjs",
-      "sha256": "7ba707b70179503abc644345c6eb5c1a16e6916271471f827024c83a82999593"
+      "sha256": "77ad1807326820a65551e40ab9d54a267a8925b9541b228048b6396bb0fb2edf"
     },
     {
       "bytes": 4426,
