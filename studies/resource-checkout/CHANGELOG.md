@@ -1,5 +1,10 @@
 # Changelog
 
+## Draft 0.5.1 operator actions
+
+- List delivered lots and the height from which each can be reclaimed in the pending report. Until now an operator had to track them separately or leave the QSR locked.
+- Document the next step for every reported stage.
+
 ## Draft 0.5.1 concurrent replicas
 
 - Wait for another writer from the first read when a journal is opened. A replica that started during a commit could fail with a locked database.

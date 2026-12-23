@@ -27,7 +27,7 @@ The journal tracks three things separately, so an open question about one does n
 | Committed lot | An accepted payment creates a job. | The deadline passes and no Fuse can have been signed, the Fuse is superseded, or the original QSR return is verified as spendable. |
 | Provider account hold | A Fuse or CancelFuse intent is created. | The Fuse is confirmed, superseded, or times out without ever being cleared for signing. A cancellation holds the account until it is superseded or its return is spendable. |
 
-A claim that is still open does not delay reclaim, and a committed lot does not delay a refund. `readReconciliation()` reports the open claim as `stage` and the lot behind it as `lotStage`.
+A claim that is still open does not delay reclaim, and a committed lot does not delay a refund. `readReconciliation()` reports the open claim as `stage` and the lot behind it as `lotStage`. [Operator actions](#operator-actions)
 
 `maxFusionPrice` defaults to `null`. A configured safe integer of at least 1,000 requires current priced evidence for new quotes and new Fuse intents. An unavailable price holds admission. The guarded provider profile checks the ceiling again before granting the first Fuse signing authority. If the price rises after intent creation, the original identity and inventory hold remain until the delivery deadline. Provider budget and frontier checks still apply to recovery above that ceiling.
 
@@ -46,6 +46,26 @@ A foreign block, a lost signature or a crash can leave a Fuse, CancelFuse or Rec
 If nothing holds the height yet, the operator can first publish any other block from the account. The closed operation keeps its identity, payload hash and evidence, and neither its identity nor its payload can be used again. The check needs a recorded account frontier. Policies without frontier checks cannot use it.
 
 `snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Later versions keep that parity. Even versions are ordinary and odd versions account for provider Plasma. Reopening upgrades ordinary journals to v18 and provider journals to v19 while retaining the original policy and records. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
+
+### Operator actions
+
+`readReconciliation()` with `includePending` lists every order that still needs a step. When a claim is open and its lot is still committed, both `stage` and `lotStage` need one.
+
+| Report shows | Next step |
+| --- | --- |
+| `ready` | Start the Fuse on the current account frontier with `beginFulfillment()`. |
+| `fuse-unresolved` | Sign, publish and verify the original Fuse. Never start a replacement. |
+| Either of these at the delivery deadline | Record the customer's claim with `recordDeliveryTimeout()`. |
+| `delivered`, `shortfall-stock-held` | Wait for `reclaimHeight`, then start the cancellation with `beginCancellation()`. Until then the QSR stays locked. |
+| `cancel-unresolved` | Sign and publish the CancelFuse. Once its refund is verified, start the receive with `beginReturnReceive()`. |
+| `receive-unresolved` | Sign and publish the receive, then record the spendable return with `observeReclaim()`. |
+| `payment-liability` | Approve one payout with `beginCompensation()`. Name the claim's reason and amount, and any Fuse the order has. |
+| `compensation-unresolved` | Find the original payout and record it with `observeCompensation()`. Never send a second one. |
+| `inconsistent` | Stop and investigate. No sequence of journal calls should produce this. |
+| Provider account `held` | Finish the one open operation first. If another block holds its account height, use `recordSupersededOperation()`. |
+| `settlement-time` from the Lightning observer | Confirm that the invoice belongs to the order, then repeat the observation with a `timeApprovalId`. |
+
+`reserved`, `released`, `recovered` and `compensated` need no step. `expireQuote()` or the next quote releases an expired reservation.
 
 ### Open design limits
 
@@ -86,7 +106,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Journal guards | Five cases cover quote admission, single-use signing grants and payloads, reclaim eligibility, return identity reuse and observer agreement. |
 | Superseded operations | Seven cases cover the required depth and account height, paired observers, retained claims, restarted cancellations and receives, adopted receives, and upgrades from v14, v15 and v17. |
 | Concurrent replicas | One case lets three worker threads request the same quote, settlement, Fuse, signing grant, publication, timeout and refund at the same moment. Exactly one may win each authority. The threads also open and upgrade an older journal while another writer holds it. |
-| Random journal histories | Five cases run 16 seeded histories that interleave orders with foreign account blocks, lost replies, clock jumps and reopens on two replicas, with and without paired observers. After every step a small model checks payments, claims, refunds, lots and the account hold. Every history must then wind down to an idle account with all stock returned. Set `JOURNAL_HISTORY_OFFSET` to explore other seeds. |
+| Random journal histories | Five cases run 16 seeded histories that interleave orders with foreign account blocks, lost replies, clock jumps and reopens on two replicas, with and without paired observers. After every step a small model checks payments, claims, refunds, lots, the account hold and the list of open orders. Every history must then wind down to an idle account with all stock returned. Set `JOURNAL_HISTORY_OFFSET` to explore other seeds. |
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 

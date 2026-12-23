@@ -302,6 +302,12 @@ function owedMsat({ liability, job, paidMsat, amountMsat }) {
   return liability === 'overpaid' && job !== null ? paid - amountMsat : paid;
 }
 
+// The lot stays committed through the quoted height, whether or not a claim on the order is still open.
+function reclaimTerms({ eligibleHeight, shortfallHeight, minEligibleHeight }) {
+  const observedHeight = eligibleHeight ?? shortfallHeight;
+  return observedHeight == null ? null : { observedHeight, earliestHeight: Math.max(observedHeight, minEligibleHeight ?? 0) };
+}
+
 function readSupersededOperations(db, orderId) {
   return db.prepare(`
     SELECT operation, operation_id AS operationId, account_height AS accountHeight, block_id AS blockId,
@@ -1130,7 +1136,7 @@ class Journal {
     if (tables === fusePublication) {
       return envelope.beneficiary === order.beneficiary && envelope.minEligibleHeight === order.minEligibleHeight;
     }
-    const terms = this.#reclaimTerms(order);
+    const terms = reclaimTerms(order);
     const cancellationMatches = terms !== null && envelope.cancelId === this.readCancellation(order.orderId) &&
       envelope.eligibleHeight === terms.earliestHeight &&
       envelope.plasmaContract === fixtureCancelFuseProfile.plasmaContract && envelope.qsrToken === fixtureCancelFuseProfile.qsrToken;
@@ -1162,7 +1168,7 @@ class Journal {
       } else {
         const isFuse = tables === fusePublication;
         requireCondition(isFuse ? order.job === 'unresolved' :
-          this.#reclaimTerms(order) !== null && order.inventory === 'committed',
+          reclaimTerms(order) !== null && order.inventory === 'committed',
           'No pending signed intent to authorize');
         const reused = publications.some((other) => other !== tables &&
           this.#db.prepare(`SELECT 1 FROM ${other.preparation} WHERE payload_sha256 = ?`).get(payloadSha256)) ||
@@ -1196,15 +1202,8 @@ class Journal {
     return this.#authorizePublication(receivePublication, orderId, envelope, observedFrontier);
   }
 
-  #reclaimTerms(order) {
-    // The lot stays committed through the quoted height, whether or not a claim on the order is still open.
-    const observedHeight = order.eligibleHeight ?? order.shortfallHeight;
-    if (observedHeight == null) return null;
-    return { observedHeight, earliestHeight: Math.max(observedHeight, order.minEligibleHeight ?? 0) };
-  }
-
   readReclaimTerms(orderId) {
-    return this.#reclaimTerms(this.#order(orderId));
+    return reclaimTerms(this.#order(orderId));
   }
 
   #observationAgreement(sourceObservation, operation, operationId) {
@@ -1287,7 +1286,7 @@ class Journal {
     requireCondition(typeof requiresPreparedPayload === 'boolean', 'Invalid preparation policy');
     return this.#write(() => {
       const order = this.#order(orderId);
-      const terms = this.#reclaimTerms(order);
+      const terms = reclaimTerms(order);
       requireCondition(terms !== null && order.fuseId === fuseId &&
         receiver === fixtureProfile.receiver && cancelId !== fuseId,
       'cancellation does not match a confirmed fusion');
@@ -1347,7 +1346,7 @@ class Journal {
     integer(cancelHeight, 'cancelHeight');
     return this.#write(() => {
       const order = this.#order(orderId);
-      const terms = this.#reclaimTerms(order);
+      const terms = reclaimTerms(order);
       const authorizedCancelId = this.readCancellation(orderId);
       requireCondition(terms !== null && order.fuseId === fuseId &&
         receiver === fixtureProfile.receiver && authorizedCancelId !== null && authorizedCancelId === cancelId &&
@@ -1400,7 +1399,7 @@ class Journal {
     fixtureId(fuseId, 'fuseId');
     return this.#write(() => {
       const order = this.#order(orderId);
-      const terms = this.#reclaimTerms(order);
+      const terms = reclaimTerms(order);
       requireCondition(terms !== null && order.fuseId === fuseId &&
         receiver === fixtureProfile.receiver, 'reclaim does not match a confirmed fusion');
       if (['eligible', 'cancel-submitted', 'projected-balance'].includes(kind)) return order;
@@ -1566,14 +1565,16 @@ function lotStage(order) {
   return { ready: 'ready', unresolved: 'fuse-unresolved', delivered: 'delivered' }[order.job] ?? 'inconsistent';
 }
 
-// An open claim comes first. A committed lot behind it is reported alongside as lotStage.
+// An open claim comes first. A committed lot behind it is reported alongside as lotStage. A lot that waits for its
+// cancellation also carries the height from which it can be reclaimed.
 function reconciliationStage(order) {
   const lot = lotStage(order);
-  if (order.liability === null) return { stage: lot };
-  if (order.payoutReceiptId) return { stage: order.inventory === 'committed' ? lot : 'compensated' };
+  const waiting = ['delivered', 'shortfall-stock-held'].includes(lot) ? { reclaimHeight: reclaimTerms(order).earliestHeight } : {};
+  if (order.liability === null) return { stage: lot, ...waiting };
+  if (order.payoutReceiptId) return order.inventory === 'committed' ? { stage: lot, ...waiting } : { stage: 'compensated' };
   return {
     stage: order.payoutId ? 'compensation-unresolved' : 'payment-liability',
-    ...(order.inventory === 'committed' ? { lotStage: lot } : {}),
+    ...(order.inventory === 'committed' ? { lotStage: lot, ...waiting } : {}),
   };
 }
 
@@ -1616,7 +1617,7 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     };
     const hasCompensations = version >= 3;
     if (hasCompensations) Object.assign(stages, { 'compensation-unresolved': 0, compensated: 0 });
-    const pendingStages = new Set(['ready', 'fuse-unresolved', 'cancel-unresolved', 'payment-liability',
+    const pendingStages = new Set(['ready', 'fuse-unresolved', 'delivered', 'cancel-unresolved', 'payment-liability',
       'compensation-unresolved', 'inconsistent']);
     if (requireReturnReceive) {
       stages['receive-unresolved'] = 0;

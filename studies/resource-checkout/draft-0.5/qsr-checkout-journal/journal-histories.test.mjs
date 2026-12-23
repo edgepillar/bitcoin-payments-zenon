@@ -311,6 +311,7 @@ function createHistory(path, seed, terms) {
 
   function check() {
     const totals = { committed: 0, reserved: 0, claims: 0, open: 0, closed: 0 };
+    const unfinished = [];
     for (const order of orders) {
       const record = journal.readOrder(order.orderId);
       const { job, liability, inventory } = record;
@@ -331,11 +332,16 @@ function createHistory(path, seed, terms) {
         assert.equal(order.paid, price, 'an overpaid delivery has no claim');
       }
       if (inventory in totals) totals[inventory] += lot;
+      const paidOut = Boolean(journal.readCompensation(order.orderId)?.payoutReceiptId);
+      if (inventory === 'committed' || (liability !== null && !paidOut)) {
+        const idle = inventory === 'committed' && !order.cancelId ? journal.readReclaimTerms(order.orderId) : null;
+        unfinished.push([order.orderId, idle?.earliestHeight]);
+      }
       if (liability !== null) {
         const amount = owed(order, record);
         if (order.refunded !== undefined) assert.equal(order.refunded, amount, 'an approved refund changed its amount');
         totals.claims += 1;
-        totals[journal.readCompensation(order.orderId)?.payoutReceiptId ? 'closed' : 'open'] += amount;
+        totals[paidOut ? 'closed' : 'open'] += amount;
       }
     }
     const { committed, reserved, claims, open, closed } = totals;
@@ -343,7 +349,9 @@ function createHistory(path, seed, terms) {
     const { committedUnits, reservedUnits, availableUnits, liabilities } = journal.snapshot();
     assert.deepEqual([committedUnits, reservedUnits, liabilities], [committed, reserved, claims]);
     assert.ok(availableUnits >= 0);
-    const report = readReconciliation(path);
+    const report = readReconciliation(path, { includePending: true });
+    assert.deepEqual(report.pending.map(({ orderId, reclaimHeight }) => [orderId, reclaimHeight]).sort(), unfinished.sort(),
+      'the report does not list exactly the orders that still need a step');
     assert.equal(report.providerAccount.status, uncertain() === 0 ? 'idle' : 'held');
     assert.equal(report.stages.inconsistent, 0);
     assert.deepEqual([report.paymentLiabilities.amountMsat, report.compensationPaid.amountMsat], [String(open), String(closed)]);

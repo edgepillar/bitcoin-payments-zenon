@@ -237,6 +237,7 @@ test('a missed deadline records the claim and keeps a possibly published Fuse wi
   assert.equal(observe(f.journal, order).reason, 'delivery-timeout');
   assert.equal(f.journal.beginCompensation({ ...intent, fuseId }).executionAuthorized, false);
   const report = readReconciliation(f.path);
+  assert.deepEqual(pending(), [{ orderId, stage: 'delivered', reclaimHeight: 3_600 }]);
   assert.equal(report.stages.delivered, 1);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   assert.deepEqual(report.paymentLiabilities, { count: 0, amountMsat: '0' });
@@ -262,14 +263,18 @@ test('the first verified delivery decides whether the deadline was met', (t) => 
   const delivered = f.journal.observeDelivery({ ...late, eligibleHeight: 3_600 });
   assert.deepEqual([delivered.job, delivered.inventory, delivered.liability], ['delivered', 'committed', 'delivery-timeout']);
   assert.deepEqual(f.journal.recordDeliveryTimeout(late.orderId), delivered);
-  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '5000' });
+  const report = () => readReconciliation(f.path, { includePending: true });
+  assert.deepEqual(report().paymentLiabilities, { count: 1, amountMsat: '5000' });
+  const waiting = { orderId: early.orderId, stage: 'delivered', reclaimHeight: 3_700 };
+  assert.deepEqual(report().pending,
+    [waiting, { orderId: late.orderId, stage: 'payment-liability', lotStage: 'delivered', reclaimHeight: 3_700 }]);
 
   assert.deepEqual(f.journal.readReclaimTerms(late.orderId), { observedHeight: 3_600, earliestHeight: 3_700 });
   const cancel = (height) => f.journal.beginCancellation({ ...late, cancelId: 'fixture-late-cancel', height });
   assert.throws(() => cancel(3_699), /not eligible/);
   assert.equal(cancel(3_700).executionAuthorized, true);
-  assert.deepEqual(readReconciliation(f.path, { includePending: true }).pending,
-    [{ orderId: late.orderId, stage: 'payment-liability', lotStage: 'cancel-unresolved' }]);
+  assert.deepEqual(report().pending,
+    [waiting, { orderId: late.orderId, stage: 'payment-liability', lotStage: 'cancel-unresolved' }]);
 });
 
 test('LND forward skew is bounded at 1000 ms and replay preserves the observation cutoff', (t) => {
