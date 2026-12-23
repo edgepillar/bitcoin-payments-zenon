@@ -1,5 +1,9 @@
 # Changelog
 
+## Draft 0.5.1 new seeds in every run
+
+- Explore 64 random histories on new seeds in every CI run, besides the 16 packaged ones.
+
 ## Draft 0.5.1 one block, one identity
 
 - Bind each operation to the Plasma price that its block was built for. The block hash covers the charge, but the journal fixed the identity first and could then grant another charge. The published block would have had a different identity, so its delivery could not be recorded.

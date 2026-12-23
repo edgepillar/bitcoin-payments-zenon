@@ -100,6 +100,18 @@ jobs:
               END {exit warned ? 1 : 0}
             '
 
+      # Every run takes other seeds. A failure names its seed, and JOURNAL_HISTORY_OFFSET with the printed value repeats it.
+      - name: Explore random histories on new seeds
+        run: |
+          for group in 0 1 2 3; do
+            offset=$((100000 + 64 * GITHUB_RUN_NUMBER + 16 * group))
+            echo "JOURNAL_HISTORY_OFFSET=$offset"
+            scratch="$(mktemp -d "$RUNNER_TEMP/histories.XXXXXX")"
+            for number in {1..16}; do : > "$scratch/history-$number.sqlite"; done
+            JOURNAL_HISTORY_OFFSET="$offset" SPV_TASK_SCRATCH="$scratch" node --test --test-reporter=tap \
+              "$STUDY_DIRECTORY/qsr-checkout-journal/journal-histories.test.mjs"
+          done
+
       # Node skips a listed test file that does not exist as long as another one does.
       - name: Check that every packaged case ran
         run: |

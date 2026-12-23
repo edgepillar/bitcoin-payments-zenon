@@ -3,9 +3,9 @@
   "base_tree": "85764fd25b7b2988ceef22abb7fad4b26170caea",
   "files": [
     {
-      "bytes": 5648,
+      "bytes": 6347,
       "path": ".github/workflows/verify.yml",
-      "sha256": "e7be91e4b5b8164a4f5662e3ef8b5bcf4b3a00d764de732d06e88ca80fe91f4e"
+      "sha256": "006338f47a94b21505d6465dc8d3c6927cbebeb76ba36f76a3596111a96f71f6"
     },
     {
       "bytes": 1053,
@@ -18,9 +18,9 @@
       "sha256": "6f95f8fc489786c9b6f4bde9b25229f39e964da78271b5cfbb43d60d14b8902a"
     },
     {
-      "bytes": 27734,
+      "bytes": 27792,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "ddc940d53f42f752bcb07edd3dae4ce613fc11c3c68dfd72f3a4665b6eb3bd73"
+      "sha256": "d3761b88c07e7ee7c8b0f2cff9024a4793018a805346cf78db8336c8d48c6e4a"
     },
     {
       "bytes": 17292,
