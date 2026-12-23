@@ -5,8 +5,9 @@ import { createSyntheticLightningObserver } from '../qsr-checkout-journal/synthe
 const lndBackwardSkewMs = 1_000;
 const identity = /^fixture-lnd-([a-z0-9]{50})$/;
 const states = new Map([
-  ['OPEN', 'open'], ['ACCEPTED', 'held'], ['CANCELED', 'canceled'], ['SETTLED', 'settled'],
+  ['OPEN', 'open'], ['ACCEPTED', 'held'], ['PENDING_SETTLE', 'held'], ['CANCELED', 'canceled'], ['SETTLED', 'settled'],
 ]);
+const htlcStates = new Set(['ACCEPTED', 'PENDING_SETTLE', 'SETTLED', 'CANCELED', 'FAILED']);
 
 /** Encode all 32 bytes of a synthetic payment hash as a journal fixture ID. */
 export function lndFixturePaymentId(hash) {
@@ -31,6 +32,24 @@ function positiveInt64(value) {
   return Number.isSafeInteger(number) ? number : null;
 }
 
+// LND's own total can include HTLCs that are still pending. A canceled invoice keeps whatever was collected before it
+// failed. So only the HTLCs that LND reports as settled count as money received.
+function collectedPayment({ htlcs }) {
+  if (!Array.isArray(htlcs)) return null;
+  let paidMsat = 0;
+  let resolvedAt = 0;
+  for (const htlc of htlcs) {
+    if (!htlcStates.has(htlc?.state)) return null;
+    if (htlc.state !== 'SETTLED') continue;
+    const amount = positiveInt64(htlc.amt_msat);
+    const seconds = positiveInt64(htlc.resolve_time);
+    if (amount === null || seconds === null) return null;
+    paidMsat += amount;
+    resolvedAt = Math.max(resolvedAt, seconds);
+  }
+  return Number.isSafeInteger(paidMsat) ? { paidMsat, resolvedAt } : null;
+}
+
 function normalizeInvoice(response, hash, paymentId, createdAt) {
   if (response == null) return null;
   const { network, issuer, invoice } = response;
@@ -42,15 +61,18 @@ function normalizeInvoice(response, hash, paymentId, createdAt) {
   const invoiceMsat = positiveInt64(invoice.value_msat);
   if (state === undefined || invoiceMsat === null) return false;
   const normalized = { paymentId, network, receiver: issuer, invoiceMsat, state };
-  if (state !== 'settled') return normalized;
-  const paidMsat = positiveInt64(invoice.amt_paid_msat);
-  const seconds = positiveInt64(invoice.settle_date);
-  if (paidMsat === null || paidMsat < invoiceMsat || seconds === null ||
-      !Number.isSafeInteger(seconds * 1_000)) return false;
+  if (state === 'open' || state === 'held') return normalized;
+  const collected = collectedPayment(invoice);
+  if (collected === null) return false;
+  const { paidMsat, resolvedAt } = collected;
+  const partial = state === 'canceled';
+  if (partial && paidMsat === 0) return normalized;
+  const seconds = partial ? resolvedAt : positiveInt64(invoice.settle_date);
+  if (seconds === null || !Number.isSafeInteger(seconds * 1_000)) return false;
   const secondStart = seconds * 1_000;
   // LND truncates to seconds and its clock may lag. Order creation bounds a settlement within that tolerance.
   const nearCreation = secondStart < createdAt && createdAt - secondStart < 1_000 + lndBackwardSkewMs;
-  return { ...normalized, paidMsat, settledAt: nearCreation ? createdAt : secondStart };
+  return { ...normalized, state: 'settled', partial, paidMsat, settledAt: nearCreation ? createdAt : secondStart };
 }
 
 /** Normalize LND REST-shaped fixtures into the existing journal observer. */

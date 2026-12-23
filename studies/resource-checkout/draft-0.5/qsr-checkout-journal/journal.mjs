@@ -11,8 +11,8 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-const schemaVersion = 18;
-const providerPlasmaSchemaVersion = 19;
+const schemaVersion = 20;
+const providerPlasmaSchemaVersion = 21;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
@@ -41,7 +41,7 @@ const compensationSchema = (table, liability) => `
 const liabilitySchema = `
   CREATE TABLE liabilities (
     order_id TEXT PRIMARY KEY REFERENCES settlements (order_id),
-    reason TEXT NOT NULL CHECK (reason IN ('quote-expired', 'overpaid', 'delivery-timeout'))
+    reason TEXT NOT NULL CHECK (reason IN ('quote-expired', 'overpaid', 'underpaid', 'delivery-timeout'))
   ) STRICT;
 `;
 const taskDeadlineColumn = 'task_deadline_at INTEGER CHECK (task_deadline_at > created_at)';
@@ -139,6 +139,10 @@ const settlementApprovalSchema = `
   ) STRICT;
 `;
 
+const canceledInvoiceSchema = `
+  CREATE TABLE canceled_invoices (order_id TEXT PRIMARY KEY REFERENCES orders (id)) STRICT;
+`;
+
 const preparationSchema = ({ preparation, parent }) => `
   CREATE TABLE ${preparation} (
     order_id TEXT PRIMARY KEY REFERENCES ${parent} (order_id),
@@ -226,6 +230,7 @@ const schema = `
   ${buyerReceiveSchema}
   ${supersededSchema}
   ${settlementApprovalSchema}
+  ${canceledInvoiceSchema}
 `;
 
 const orderColumns = `
@@ -490,6 +495,13 @@ function upgradeJournal(db) {
       ALTER TABLE orders ADD COLUMN ${taskDeadlineColumn};
       ALTER TABLE settlements ADD COLUMN ${paidAmountColumn};
       ALTER TABLE settlements ADD COLUMN ${observedAtColumn};
+    `);
+  }
+  if (version < 16) db.exec(supersededSchema);
+  if (version < 18) db.exec(settlementApprovalSchema);
+  if (version < schemaVersion) {
+    // A CHECK cannot be changed in place, so the claims and their payouts move to new tables.
+    db.exec(`
       ALTER TABLE compensations RENAME TO old_compensations;
       ALTER TABLE liabilities RENAME TO old_liabilities;
       ${liabilitySchema}
@@ -498,12 +510,7 @@ function upgradeJournal(db) {
       INSERT INTO compensations SELECT * FROM old_compensations;
       DROP TABLE old_compensations;
       DROP TABLE old_liabilities;
-    `);
-  }
-  if (version < 16) db.exec(supersededSchema);
-  if (version < schemaVersion) {
-    db.exec(`
-      ${settlementApprovalSchema}
+      ${canceledInvoiceSchema}
       PRAGMA user_version = ${accountsProviderPlasma(version) ? providerPlasmaSchemaVersion : schemaVersion};
     `);
   }
@@ -842,12 +849,24 @@ class Journal {
     });
   }
 
+  /** Record that an unpaid invoice was canceled for good. Until then it can still be paid, even after the quote expired. */
+  recordCanceledInvoice(orderId) {
+    return this.#write(() => {
+      const order = this.#order(orderId);
+      requireCondition(order.settledAt === null, 'a settled invoice cannot be canceled');
+      this.#db.prepare('INSERT OR IGNORE INTO canceled_invoices VALUES (?)').run(orderId);
+      if (order.inventory === 'reserved') this.#setInventory(orderId, 'released');
+      return this.#order(orderId);
+    });
+  }
+
   /**
    * Record one settled invoice as a job or a claim. A settlement time that conflicts with the order or the journal
-   * clock needs an operator's timeApprovalId. Such a payment is refunded and never delivered.
+   * clock needs an operator's timeApprovalId. Such a payment is refunded and never delivered. A partial observation
+   * reports what an unsuccessful payment left behind. Below the price it is refunded as well.
    */
   acceptSettlement(observation, { lndSecondPrecision = false, timeApprovalId } = {}) {
-    const { paymentId, network, receiver, amountMsat, settledAt, orderHint } = observation;
+    const { paymentId, network, receiver, amountMsat, settledAt, orderHint, partial = false } = observation;
     requireCondition(network === fixtureProfile.network && receiver === fixtureProfile.receiver,
       'settlement outside the fixture domain');
     fixtureId(paymentId, 'paymentId');
@@ -860,7 +879,7 @@ class Journal {
       const row = this.#db.prepare('SELECT id FROM orders WHERE payment_id = ?').get(paymentId);
       requireCondition(row, 'unknown payment');
       const order = this.#order(row.id);
-      requireCondition(amountMsat >= order.amountMsat, 'settlement amount below the order amount');
+      requireCondition(partial === true || amountMsat >= order.amountMsat, 'settlement amount below the order amount');
       if (order.settledAt !== null) {
         requireCondition(settledAt === order.settledAt && amountMsat === (order.paidMsat ?? order.amountMsat),
           'settlement conflicts with the original record');
@@ -882,7 +901,8 @@ class Journal {
       const late = conflict || order.inventory === 'released' || now >= order.expiresAt;
       // BOLT 4 lets a payer send up to twice the invoice amount. Deliver that, and owe the excess once delivered.
       const excessMsat = amountMsat - order.amountMsat;
-      const reason = excessMsat > order.amountMsat || (late && excessMsat > 0) ? 'overpaid' : late ? 'quote-expired' : null;
+      const reason = excessMsat < 0 ? 'underpaid' :
+        excessMsat > order.amountMsat || (late && excessMsat > 0) ? 'overpaid' : late ? 'quote-expired' : null;
       if (reason === null) {
         this.#setInventory(order.orderId, 'committed');
         this.#db.prepare("INSERT INTO jobs (order_id, status) VALUES (?, 'ready')").run(order.orderId);
@@ -1682,6 +1702,7 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
       pendingStages.add('shortfall-stock-held');
     }
     const pending = [];
+    const openInvoices = [];
     let outstandingCount = 0;
     let outstandingMsat = 0n;
     let compensatedCount = 0;
@@ -1712,14 +1733,17 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     const buyerReceiveColumn = version >= 12 ? `, ${buyerReceiveOrderColumns}` : '';
     const buyerReceiveTable = version >= 12 ? buyerReceiveOrderTable : '';
     const settlementFields = version >= 14 ? `, ${settlementColumns}` : '';
+    const canceledColumn = version >= 20 ? ', ci.order_id IS NOT NULL AS invoiceCanceled' : '';
+    const canceledTable = version >= 20 ? 'LEFT JOIN canceled_invoices ci ON ci.order_id = o.id' : '';
     const rows = db.prepare(`
       SELECT ${orderColumns}${settlementFields}, ${quotedHeight} AS minEligibleHeight, ${cancelColumn} AS cancelId
-        , ${liabilityColumns} ${compensationColumns} ${frontierColumn} ${cancelFrontierColumn} ${receiveColumns} ${taskPriceColumn} ${buyerReceiveColumn}
+        , ${liabilityColumns} ${compensationColumns} ${frontierColumn} ${cancelFrontierColumn} ${receiveColumns} ${taskPriceColumn} ${buyerReceiveColumn} ${canceledColumn}
       ${orderTables} ${cancelTable} ${liabilityTable} ${compensationTable} ${frontierTable} ${cancelFrontierTable} ${receiveTables} ${taskPriceTable}
-      ${buyerReceiveTable}
+      ${buyerReceiveTable} ${canceledTable}
       ORDER BY o.id
     `).iterate();
-    for (const row of rows) {
+    for (const { invoiceCanceled = 0, ...row } of rows) {
+      if (includePending && row.settledAt === null && !invoiceCanceled) openInvoices.push(fixtureId(row.orderId, 'orderId'));
       const current = reconciliationStage(row);
       stages[current.stage] += 1;
       if (row.payoutReceiptId) {
@@ -1761,7 +1785,7 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     if (serializeProviderAccount) {
       report.providerAccount = { status: providerHeld ? 'held' : 'idle' };
     }
-    if (includePending) report.pending = pending;
+    if (includePending) Object.assign(report, { pending, openInvoices });
     if (orderId !== undefined) report.order = selected.get(orderId);
     if (orderIds !== undefined) report.orders = requested.map((id) => selected.get(id));
     return report;

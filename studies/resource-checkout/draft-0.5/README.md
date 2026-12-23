@@ -8,12 +8,14 @@ Start with the [fixed 12-QSR, 500-sat offer](draft-0.5-discovery-offer.md), [int
 
 | Step | Requirement |
 | --- | --- |
-| Quote and payment | Reserve the exact lot in an atomic payable quote. Check invoice hash, issuer, network and quoted invoice value. Reject underpayment. Deliver an on-time payment of up to twice the price, which [BOLT 4](https://github.com/lightning/bolts/blob/c278aa94a61d63c8b8bda796eac63d1b2c73c8b7/04-onion-routing.md#L378-L379) lets a payer send, and record the excess as a liability once the delivery is verified. A larger payment, or any payment first observed at or after expiry, becomes a liability for the full observed amount without authorizing delivery. |
+| Quote and payment | Reserve the exact lot in an atomic payable quote. Check invoice hash, issuer, network and quoted invoice value. Count only what was finally collected. Refund a payment that collected less than the price. Deliver an on-time payment of up to twice the price, which [BOLT 4](https://github.com/lightning/bolts/blob/c278aa94a61d63c8b8bda796eac63d1b2c73c8b7/04-onion-routing.md#L378-L379) lets a payer send, and record the excess as a liability once the delivery is verified. A larger payment, or any payment first observed at or after expiry, becomes a liability for the full observed amount without authorizing delivery. |
 | Fuse and delivery | Check the provider's own execution capacity and account frontier. Store the original publication identity and signed payload before sending. Delivery requires the successful contract result and matching owner entry, beneficiary, amount and cancellation floor. |
 | CancelFuse and recovery | Keep the commitment through cancellation eligibility and the linked refund and receive. Release inventory only with verified spendability and a matching authorized account frontier. Hold the original intent through ambiguous results. |
 | Compensation | Bind each eligible refund to the original payment liability, approved claimant and one payout destination. Keep uncertainty outstanding until the original payout is observed. A missed delivery deadline creates a liability for the full payment, even while a Fuse may still be delivered. The approval must name that Fuse. |
 
 For new settlements the journal keeps the payment timestamp, local observation timestamp and observed amount. The LND adapter tolerates one second of clock skew in either direction. A settlement reported before the order's creation within that tolerance is recorded at the creation time. A paid invoice outside it is reported with the reason `settlement-time`. The journal then waits for an operator's `timeApprovalId`, because an invoice settled before its order existed may belong to something else. An approved payment becomes a refund claim and is never delivered. Quote expiry uses the first valid local observation. The delivery deadline is the earlier of two minutes after that observation and the caller-supplied task deadline when present. The fixed receive offer requires the caller to supply the ten-minute task deadline. The first verified observation on the journal clock decides whether a delivery met that deadline.
+
+The LND adapter adds up the HTLCs that LND [reports as settled](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/lnrpc/lightning.proto#L4051-L4058) and ignores the invoice total, which can include pending ones. Since v0.22, LND reports `SETTLED` only after it has collected every part. If a part is lost after the preimage was released, the invoice ends as [`CANCELED` and the node keeps the rest](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/lnrpc/lightning.proto#L4072-L4079). The adapter reports that amount as a partial payment. Below the price it becomes a claim with the reason `underpaid`. Earlier LND releases report `SETTLED` as soon as they release the preimage, so a part that is lost afterwards is the provider's loss.
 
 `minDeliveryMs` defaults to 0 and can be set up to the two-minute delivery window. It closes payment that long before the task deadline, so a paid order keeps time for its Fuse. The operator must measure a suitable value.
 
@@ -33,7 +35,7 @@ A claim that is still open does not delay reclaim, and a committed lot does not 
 
 The guarded provider profile records each grant of signing authority and refuses the first Fuse grant from the delivery deadline on. An intent that never received a grant, because the price rose or the account frontier moved, releases its lot and the provider account when it times out. After a grant both stay held, even if no signed payload was stored, and the original bytes can still be published after the deadline. If the process stops between the publication grant and the broadcast, the same bytes can be granted again while the observed account frontier has not moved. Once it moves, the journal grants nothing further and the original operation must be reconciled. Other policies do not record the grant, so a timeout never releases their unresolved Fuse.
 
-`snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Later versions keep that parity. Even versions are ordinary and odd versions account for provider Plasma. Reopening upgrades ordinary journals to v18 and provider journals to v19 while retaining the original policy and records. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
+`snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Later versions keep that parity. Even versions are ordinary and odd versions account for provider Plasma. Reopening upgrades ordinary journals to v20 and provider journals to v21 while retaining the original policy and records. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
 
 ### Superseded operations
 
@@ -62,7 +64,7 @@ Two records wait until a rollback can no longer change them. The payout of an ex
 
 ### Operator actions
 
-`readReconciliation()` with `includePending` lists every order that still needs a step. When a claim is open and its lot is still committed, both `stage` and `lotStage` need one.
+`readReconciliation()` with `includePending` lists every order that still needs a step, and in `openInvoices` every unpaid order whose invoice was not reported as canceled. When a claim is open and its lot is still committed, both `stage` and `lotStage` need one.
 
 | Report shows | Next step |
 | --- | --- |
@@ -76,9 +78,10 @@ Two records wait until a rollback can no longer change them. The payout of an ex
 | `compensation-unresolved` | Find the original payout and record it with `observeCompensation()`. Never send a second one. |
 | `inconsistent` | Stop and investigate. No sequence of journal calls should produce this. |
 | Provider account `held` | Finish the one open operation first. If another block holds its account height, use `recordSupersededOperation()`. |
-| `settlement-time` from the Lightning observer | Confirm that the invoice belongs to the order, then repeat the observation with a `timeApprovalId`. |
+| Order in `openInvoices` | Observe its invoice until LND reports it as settled or canceled, even after the quote expired. A late payment is recorded only when it is observed. |
+| `settlement-time` from the Lightning observer | Repeat the observation first, because a Lightning clock that runs ahead clears by itself. If the conflict stays, confirm that the invoice belongs to the order and repeat the observation with a `timeApprovalId`. The payment is then refunded and not delivered. |
 
-`reserved`, `released`, `recovered` and `compensated` need no step. `expireQuote()` or the next quote releases an expired reservation.
+`reserved`, `released`, `recovered` and `compensated` need no other step. `expireQuote()` or the next quote releases an expired reservation, and `recordCanceledInvoice()` releases one whose invoice can no longer be paid.
 
 ### Open design limits
 
@@ -86,6 +89,7 @@ These behaviors are known. Each needs a decision before a funded trial.
 
 - Quotes need no payment or proof of control. An unpaid quote can fill a reservation slot, or block the same beneficiary's quote for the same incoming send, until it expires. A gateway must limit quote requests.
 - An excess of any size stays an open claim, even when it is too small to pay out.
+- The observer stops reading an invoice once its settlement is recorded. It does not notice a duplicate payment that is collected later.
 - Lateness follows the first verified observation. An observer outage can make a Fuse that landed on time refundable.
 - The journal does not record that a delivery is final. The operator has to check each Fuse again at 30 momentums. A single observer that skips this can cancel a moved Fuse too early, and the contract rejects that.
 - An operation that the account chain includes but the contract rejects stays unresolved. The journal has no operation that records a failed contract result. The released [contract](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/embedded/implementation/plasma.go#L47-L50) rechecks a Fuse only for what the [node checks on the send](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/vm.go#L138-L142), so a valid Fuse should not fail there. It rejects a CancelFuse that is [not due or whose entry is gone](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/embedded/implementation/plasma.go#L111-L119).
@@ -114,8 +118,8 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | --- | --- |
 | Discovery intake | Four cases, including the CLI stderr check, run with Node 22's SQLite module disabled. |
 | Exposure | Five cases with SQLite disabled cover verified duration, unresolved lower bounds, journal release, invalid traces and CLI refusal. |
-| LND timing | Two cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen and first observation at expiry. |
-| Lightning checkout accounting | Thirteen cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, approved time conflicts, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities and historical SQLite upgrade. |
+| LND lookup | Seven cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen, first observation at expiry, unpaid, pending and canceled invoices, pending duplicates, and canceled invoices that kept part or all of the price. |
+| Lightning checkout accounting | Fourteen cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, approved time conflicts, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities and SQLite upgrades from v12 and v18. |
 | Zenon Plasma controls | Eight cases cover price ceilings and recovery, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Journal guards | Five cases cover quote admission, single-use signing grants and payloads, reclaim eligibility, return identity reuse and observer agreement. |
 | Superseded operations and rollbacks | Fourteen cases cover the required depth and account height, paired observers, retained claims, restarted cancellations and receives, adopted receives, and upgrades from v14, v15 and v17. They also cover a Fuse that moves or disappears after its delivery, a return that is undone, an excess that waits for a final Fuse, and a lagging account frontier. |
@@ -124,7 +128,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 58 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 64 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

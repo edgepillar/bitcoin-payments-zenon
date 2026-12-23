@@ -47,13 +47,13 @@ function observe(journal, order, fields = {}, options = {}) {
   return createLndFixtureObserver({
     journal,
     readFixtureLookup() {
-      return {
-        network, issuer: receiver, invoice: {
-          r_hash: Buffer.from(paymentHash, 'hex').toString('base64'),
-          value_msat: String(order.amountMsat), amt_paid_msat: String(order.amountMsat),
-          state: 'SETTLED', settle_date: '11', ...fields,
-        },
+      const invoice = {
+        r_hash: Buffer.from(paymentHash, 'hex').toString('base64'),
+        value_msat: String(order.amountMsat), amt_paid_msat: String(order.amountMsat),
+        state: 'SETTLED', settle_date: '11', ...fields,
       };
+      const htlcs = [{ state: 'SETTLED', amt_msat: invoice.amt_paid_msat, resolve_time: invoice.settle_date }];
+      return { network, issuer: receiver, invoice: { htlcs, ...invoice } };
     },
   }).observeOrder(order.orderId, options);
 }
@@ -381,6 +381,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       ALTER TABLE settlements DROP COLUMN observed_at;
       DROP TABLE superseded_operations;
       DROP TABLE settlement_approvals;
+      DROP TABLE canceled_invoices;
       PRAGMA user_version = 12;
     `);
   } finally {
@@ -389,10 +390,57 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 18);
+  assert.equal(report.schemaVersion, 20);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);
   assert.throws(() => f.journal.recordDeliveryTimeout(ready.orderId), /deadline has not been established/);
   assert.equal(f.journal.readOrder(ready.orderId).inventory, 'committed');
+});
+
+test('v18 upgrade keeps claims and payouts and can then record a partial payment', (t) => {
+  const f = checkout(t, 'reasons');
+  const late = f.quote('reasons-late');
+  const partial = f.quote('reasons-partial');
+  f.time(late.expiresAt);
+  f.journal.acceptSettlement(settle(late));
+  const intent = approval(late, 'quote-expired');
+  f.journal.beginCompensation(intent);
+  f.journal.close();
+  const legacy = new DatabaseSync(f.path);
+  try {
+    assert.equal(legacy.prepare('PRAGMA journal_mode = TRUNCATE').get().journal_mode, 'truncate');
+    legacy.exec(`
+      ALTER TABLE compensations RENAME TO new_compensations;
+      ALTER TABLE liabilities RENAME TO new_liabilities;
+      CREATE TABLE liabilities (
+        order_id TEXT PRIMARY KEY REFERENCES settlements (order_id),
+        reason TEXT NOT NULL CHECK (reason IN ('quote-expired', 'overpaid', 'delivery-timeout'))
+      ) STRICT;
+      CREATE TABLE compensations (
+        order_id TEXT PRIMARY KEY REFERENCES liabilities (order_id),
+        approval_id TEXT NOT NULL UNIQUE,
+        payout_id TEXT NOT NULL UNIQUE,
+        destination TEXT NOT NULL,
+        receipt_id TEXT UNIQUE CHECK (receipt_id IS NULL OR receipt_id <> payout_id)
+      ) STRICT;
+      INSERT INTO liabilities SELECT * FROM new_liabilities;
+      INSERT INTO compensations SELECT * FROM new_compensations;
+      DROP TABLE new_compensations;
+      DROP TABLE new_liabilities;
+      DROP TABLE canceled_invoices;
+      PRAGMA user_version = 18;
+    `);
+  } finally {
+    legacy.close();
+  }
+  const openInvoices = () => readReconciliation(f.path, { includePending: true }).openInvoices;
+  assert.equal(readReconciliation(f.path).schemaVersion, 18);
+  assert.deepEqual(openInvoices(), [partial.orderId]);
+  f.reopen();
+  assert.equal(readReconciliation(f.path).schemaVersion, 20);
+  assert.deepEqual(openInvoices(), [partial.orderId]);
+  assert.equal(f.journal.beginCompensation(intent).executionAuthorized, false);
+  assert.equal(f.journal.acceptSettlement({ ...settle(partial, 1), partial: true }).liability, 'underpaid');
+  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 2, amountMsat: '5001' });
 });

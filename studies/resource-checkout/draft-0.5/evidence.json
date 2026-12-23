@@ -85,11 +85,11 @@
         "input": "fixtures/provider-vm.json"
       },
       "lnd_timing": {
-        "cases": 2,
+        "cases": 7,
         "file": "qsr-checkout-profiles/lnd-lookup.test.mjs"
       },
       "lnd_checkout_core": {
-        "cases": 13,
+        "cases": 14,
         "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"
       },
       "zenon_plasma_controls": {

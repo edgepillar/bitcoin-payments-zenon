@@ -9,10 +9,12 @@ import { createSyntheticAgreementReader } from './synthetic-zenon-observations.m
 // Random histories interleave several orders with foreign account blocks, chain rollbacks, lost replies, clock jumps and
 // reopens on two replicas of one journal. After every step the journal must agree with a small model of what really
 // happened. At the end every history must wind down to an idle account with all of its stock back.
-// Set JOURNAL_HISTORY_OFFSET to explore other seeds. A failure names its seed and last steps.
+// Set JOURNAL_HISTORY_OFFSET to explore other seeds. A failure names its seed and last steps. The packaged offset is chosen
+// so that its 16 histories reach every kind of outcome. A change to the model may need another one.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? 0);
+const packagedOffset = 16;
+const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? packagedOffset);
 const steps = 80;
 const historiesPerProfile = 4;
 const lot = 12;
@@ -29,7 +31,7 @@ const policy = {
 const refusals = new RegExp(['account held', 'admission refused', 'no time for delivery', 'not been established or reached',
   'existing claim', 'missed delivery deadline', 'not eligible', 'invalid settlement time', 'can no longer be rolled back'].join('|'));
 const weights = {
-  quote: 4, settle: 4, begin: 5, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
+  quote: 4, settle: 4, cancelInvoice: 1, begin: 5, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
   supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
 };
 const plan = Object.entries(weights).flatMap(([name, weight]) => Array(weight).fill(name));
@@ -313,18 +315,23 @@ function createHistory(path, seed, terms) {
       const accepted = attempt(() => journal.quote({ ...quoted, taskDeadlineAt }));
       if (accepted) orders.push({ ...quoted, createdAt: accepted.createdAt, superseded: [] });
     },
-    settle: () => act(({ paid }) => !paid, (order) => {
-      order.paid = pick([price, price, price, price, price, price + 1, price + 1, 2 * price, 2 * price + 1]);
+    settle: () => act(({ paid, invoiceCanceled }) => !paid && !invoiceCanceled, (order) => {
+      order.paid = pick([price - 1, price, price, price, price, price, price + 1, price + 1, 2 * price, 2 * price + 1]);
       // A lagging Lightning clock can date the payment before its order. Only an approval may record that.
       const lagging = chance(fault / 2);
       const settlement = {
         paymentId: order.paymentId, network, receiver, amountMsat: order.paid, settledAt: lagging ? order.createdAt - 1 : now,
+        partial: order.paid < price,
       };
       if (lagging) assert.equal(attempt(() => journal.acceptSettlement(settlement)), null);
       const { job, expiresAt, deliveryDeadlineAt } = journal.acceptSettlement(settlement,
         lagging ? { timeApprovalId: id('time-approval') } : {});
       Object.assign(order, { deadline: deliveryDeadlineAt, lagging });
-      assert.equal(job, !lagging && now < expiresAt && order.paid <= 2 * price ? 'ready' : null);
+      assert.equal(job, !lagging && now < expiresAt && order.paid >= price && order.paid <= 2 * price ? 'ready' : null);
+    }),
+    cancelInvoice: () => act(({ paid, invoiceCanceled }) => !paid && !invoiceCanceled && chance(0.3), (order) => {
+      assert.equal(journal.recordCanceledInvoice(order.orderId).inventory, 'released');
+      order.invoiceCanceled = true;
     }),
     begin: () => act(({ paid, fuseId, orderId }) =>
       paid && (!fuseId || chance(0.1)) && journal.readOrder(orderId).job !== null, (order) => {
@@ -439,6 +446,8 @@ function createHistory(path, seed, terms) {
     const report = readReconciliation(path, { includePending: true });
     assert.deepEqual(report.pending.map(({ orderId, reclaimHeight }) => [orderId, reclaimHeight]).sort(), unfinished.sort(),
       'the report does not list exactly the orders that still need a step');
+    assert.deepEqual(report.openInvoices, orders.filter(({ paid, invoiceCanceled }) => !paid && !invoiceCanceled)
+      .map(({ orderId }) => orderId).sort(), 'the report does not list exactly the invoices that can still be paid');
     assert.equal(report.providerAccount.status, uncertain() === 0 ? 'idle' : 'held');
     assert.equal(report.stages.inconsistent, 0);
     assert.deepEqual([report.paymentLiabilities.amountMsat, report.compensationPaid.amountMsat], [String(open), String(closed)]);
@@ -511,7 +520,7 @@ for (const [index, [name, extra]] of profiles.entries()) {
   });
 }
 
-test('the packaged histories reach every kind of claim, recovery and superseded operation', { skip: offset !== 0 }, () => {
+test('the packaged histories reach every kind of claim, recovery and superseded operation', { skip: offset !== packagedOffset }, () => {
   const delivered = reached.filter(({ verifiedAt }) => verifiedAt);
   assert.ok(delivered.some(({ verifiedAt, deadline }) => verifiedAt < deadline));
   assert.ok(delivered.some(({ verifiedAt, deadline }) => verifiedAt >= deadline));

@@ -1,5 +1,12 @@
 # Changelog
 
+## Draft 0.5.1 collected Lightning amounts
+
+- Count only the HTLCs that LND reports as settled. Since v0.22.0-beta an invoice can end as canceled while the node keeps part of the payment. Until now nothing recorded that money.
+- Record a payment that collected less than the price as a refund claim. Journals upgrade to v20 and v21 for it.
+- List every unpaid order whose invoice can still be paid. After a restart, a payment just before expiry could stay unnoticed. An invoice that LND reports as canceled closes the entry and frees its reservation.
+- Repeat an observation with a conflicting settlement time before approving it, because an approval turns a deliverable order into a refund.
+
 ## Draft 0.5.1 chain rollbacks
 
 - Follow a recorded Fuse to its new cancellation height when a rollback confirms it in another momentum. Until now paired observers could never cancel such a lot.

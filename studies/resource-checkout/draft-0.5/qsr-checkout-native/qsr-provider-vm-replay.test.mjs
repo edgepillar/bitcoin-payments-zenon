@@ -45,6 +45,7 @@ function settle(journal, order) {
         invoice: {
           r_hash: Buffer.from(paymentHash, 'hex').toString('base64'),
           state: 'SETTLED', value_msat: '5000', amt_paid_msat: '5000', settle_date: '11',
+          htlcs: [{ state: 'SETTLED', amt_msat: '5000', resolve_time: '11' }],
         },
       };
     },

@@ -71,8 +71,8 @@ jobs:
           set -o pipefail
           scratch="$(mktemp -d "$RUNNER_TEMP/draft-05-replay.XXXXXX")"
           cp -- "$STUDY_DIRECTORY/fixtures/provider-vm.json" "$scratch/provider-vm.json"
-          for file in lnd-same-second lnd-same-second-expiry provider-vm-replay \
-            lnd-core-{invoice,overpaid,excess,window,conflict,late,timeout,unresolved,lateness,skew,behind,payout,upgrade} \
+          for file in lnd-{same-second,same-second-expiry,unpaid,canceled,pending-duplicate,retained,collected} provider-vm-replay \
+            lnd-core-{invoice,overpaid,excess,window,conflict,late,timeout,unresolved,lateness,skew,behind,payout,upgrade,reasons} \
             zenon-controls-{ceiling,unsigned,authority,frontier-only,task-price,shortfall,buyer,upgrade} \
             guards-{admission,signing,reclaim,returns} \
             superseded-{fuse,cancel,receive,provider-receive,paired,paired-cancel,plain} \
