@@ -13,7 +13,7 @@ import { createSyntheticAgreementReader } from './synthetic-zenon-observations.m
 // so that its 16 histories reach every kind of outcome. A change to the model may need another one.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-const packagedOffset = 16;
+const packagedOffset = 192;
 const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? packagedOffset);
 const steps = 80;
 const historiesPerProfile = 4;
@@ -53,6 +53,8 @@ function createHistory(path, seed, terms) {
   // Odd seeds mostly finish their orders. Even seeds lose replies, move the account and miss deadlines.
   const rough = seed % 2 === 0;
   let fault = rough ? 0.2 : 0.05;
+  // An operator with a single reader may cancel without checking the Fuse again. Only the last rounds rule that out.
+  let careless = true;
   const usually = (probability) => fault === 0 || chance(probability);
   const orders = [];
   const blocks = new Map();
@@ -71,9 +73,15 @@ function createHistory(path, seed, terms) {
     nextFusionPrice: 1_000, availablePlasma: 5_000_000,
   });
   // What a confirmed block means for its order. A cancellation creates a new refund block each time it is confirmed.
+  // The contract rejects one that is not due yet or whose entry is gone.
   const outcomes = {
     Fuse: (order, height) => { order.eligibleHeight = height && height + (order.short ? 3_550 : 3_600); },
-    CancelFuse: (order, height) => Object.assign(order, { cancelHeight: height, returnId: height && id('return') }),
+    CancelFuse: (order, height) => {
+      const applied = height !== undefined && order.eligibleHeight <= height;
+      Object.assign(order, {
+        cancelHeight: applied ? height : undefined, returnId: applied ? id('return') : undefined, rejected: Boolean(height) && !applied,
+      });
+    },
     Receive: (order, height) => { order.receiveHeight = height; },
     ForeignReceive: (order, height, blockId) => { order.foreignReceive = height && { id: blockId, height }; },
   };
@@ -108,7 +116,11 @@ function createHistory(path, seed, terms) {
     for (const block of removed) {
       // A receive depends on the exact refund block, and every later block depends on this one.
       if (invalid.has(block.signed) || (block.refund !== undefined && block.refund !== block.order.returnId)) again = 0;
-      if (again > 0) confirm(block);
+      if (again > 0) {
+        // The other branch may confirm it earlier or later than before.
+        chain.height += pick([0, 0, 3, 8]);
+        confirm(block);
+      }
       again -= 1;
     }
     chain.height = Math.max(chain.height, height + 1);
@@ -191,7 +203,8 @@ function createHistory(path, seed, terms) {
     const observe = () => journal.observeDelivery({ ...base(order), ...evidence(order.fuse), receiver, beneficiary, eligibleHeight },
       fusion(order, disagree));
     const moved = recordedHeight !== undefined && recordedHeight !== eligibleHeight;
-    if (moved && disagree) {
+    // A cancellation is bound to the recorded height. It has to be closed before that height can move.
+    if (moved && (disagree || order.cancelId)) {
       assert.throws(observe, /conflicts with the stored observation/);
       return;
     }
@@ -209,15 +222,15 @@ function createHistory(path, seed, terms) {
   const cancel = (order) => {
     // A single reader has to notice by itself that a rollback moved or removed the Fuse.
     const stale = order.recordedHeight !== order.eligibleHeight;
-    if (stale && !terms.observationReaders) return order.eligibleHeight ? verify(order) : false;
+    if (stale && !terms.observationReaders && !(careless && chance(0.8))) return order.eligibleHeight ? verify(order) : false;
     const { earliestHeight } = journal.readReclaimTerms(order.orderId);
     if (usually(0.6)) chain.height = Math.max(chain.height, earliestHeight);
     const cancelId = id('cancel');
     const started = attempt(() => journal.beginCancellation({ ...base(order), receiver, cancelId, height: chain.height },
       { ...guarded(), sourceObservation: order.eligibleHeight ? fusion(order) : undefined }));
     if (!started?.executionAuthorized) return undefined;
-    assert.ok(!stale && chain.height >= earliestHeight && chain.height >= (order.minEligibleHeight ?? 0));
-    assert.ok(chain.height >= order.eligibleHeight, 'the contract would reject this cancellation');
+    assert.ok(chain.height >= earliestHeight && chain.height >= (order.minEligibleHeight ?? 0));
+    assert.ok(!stale || !terms.observationReaders, 'paired observers let a cancellation through that the contract rejects');
     Object.assign(order, { cancelId, cancelSlot: chain.frontierHeight + 1, movedPast: undefined });
     order.cancelTerms = { ...base(order), cancelId, eligibleHeight: earliestHeight, plasmaContract, qsrToken };
     if (chance(fault)) return undefined;
@@ -225,7 +238,7 @@ function createHistory(path, seed, terms) {
     if (chance(fault)) return undefined;
     extend(cancelId, 'CancelFuse', order, order.cancel);
     // Another wallet on the same account may receive the refund by itself.
-    if (chance(2 * fault)) extend(id('foreign-receive'), 'ForeignReceive', order);
+    if (order.cancelHeight && chance(rough ? 0.3 : 0.1)) extend(id('foreign-receive'), 'ForeignReceive', order);
     return undefined;
   };
   const reclaim = (order, { id: receiveId, height, signed }) => {
@@ -266,7 +279,9 @@ function createHistory(path, seed, terms) {
     extend(receiveId, 'Receive', order, order.receive);
     if (!chance(fault)) collect(order);
   };
-  const facts = ({ id: blockId, accountHeight, momentumHeight }) => ({ block: { id: blockId, accountHeight, momentumHeight } });
+  const facts = ({ id: blockId, accountHeight, momentumHeight, operation, order }) => ({
+    block: { id: blockId, accountHeight, momentumHeight, rejected: operation === 'CancelFuse' && order.rejected },
+  });
   const supersede = (order) => {
     const { operation, operationId, slot } = unapplied(order);
     // The operator takes the height with another block, so the lost operation can never use it.
@@ -289,7 +304,8 @@ function createHistory(path, seed, terms) {
     assert.deepEqual([record.operationId, record.blockId, record.accountHeight], [operationId, block.id, slot]);
     assert.equal(record.removed !== undefined, Boolean(operation === 'Fuse' ? order.verifiedAt : order.recovered));
     order.superseded.push(operation);
-    if (operation === 'CancelFuse') order.cancelId = undefined;
+    order.contractRejected ||= operation === 'CancelFuse' && order.rejected;
+    if (operation === 'CancelFuse') Object.assign(order, { cancelId: undefined, rejected: false });
     if (operation === 'Receive') {
       order.reopened ||= order.recovered;
       Object.assign(order, { receiveId: undefined, movedPast: slot, recovered: false });
@@ -298,7 +314,9 @@ function createHistory(path, seed, terms) {
   // Signed bytes that were never applied, or that a rollback removed, may be sent again.
   const unsent = (order) => {
     if (order.receive && order.receiveId && !order.receiveHeight) return ['Receive', order.receive, order.receiveId];
-    if (order.cancel?.cancelId === order.cancelId && order.cancelId && !order.cancelHeight) return ['Cancel', order.cancel, order.cancelId];
+    if (order.cancel?.cancelId === order.cancelId && order.cancelId && !order.cancelHeight && !order.rejected) {
+      return ['Cancel', order.cancel, order.cancelId];
+    }
     return order.fuse && !order.eligibleHeight ? ['Fuse', order.fuse, order.fuseId] : null;
   };
 
@@ -463,14 +481,15 @@ function createHistory(path, seed, terms) {
       if (paid) assert.ok(job === 'delivered' || liability !== null, 'a paid order has no outcome after its deadline');
     }
     for (let round = 0; round < 12 && (journal.snapshot().committedUnits > 0 || orders.some(unapplied)); round += 1) {
+      careless = round < 3;
       for (const order of orders) {
         journal = pick(replicas);
-        if (order.eligibleHeight && order.recordedHeight !== order.eligibleHeight) verify(order);
-        if (order.eligibleHeight && !order.cancelId && !order.recovered) cancel(order);
+        if (order.eligibleHeight && order.recordedHeight !== order.eligibleHeight && !(careless && order.verifiedAt)) verify(order);
+        if (journal.readReclaimTerms(order.orderId) && !order.cancelId && !order.recovered) cancel(order);
         if (order.cancelHeight && !order.recovered) collect(order);
         if (unapplied(order)) supersede(order);
         // Most returns happen now, so the first rounds still see rollbacks.
-        if (round < 3 && chance(0.2)) rollBack();
+        if (careless && chance(0.2)) rollBack();
         check();
       }
     }

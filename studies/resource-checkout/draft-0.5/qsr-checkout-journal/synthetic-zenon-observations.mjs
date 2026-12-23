@@ -149,13 +149,15 @@ export function projectFixtureBuyerReceive(view, incomingId, anchor) {
   });
 }
 
-/** Project one confirmed block of the provider account at the current anchor. */
+/** Project one confirmed block of the provider account at the current anchor, and whether its contract call was rejected. */
 export function projectFixtureAccountBlock(observation, blockId, anchor) {
   if (!matchesFixtureAnchor(observation, anchor) || observation.owner !== fixtureFuseProfile.owner || !isFixtureId(blockId)) return null;
-  const { id, accountHeight, momentumHeight } = observation.block ?? {};
+  const { id, accountHeight, momentumHeight, rejected } = observation.block ?? {};
   if (id !== blockId || !Number.isSafeInteger(accountHeight) || accountHeight < 1 ||
-      !Number.isSafeInteger(momentumHeight) || momentumHeight < 1 || momentumHeight > anchor.height) return null;
-  return Object.freeze({ ...anchor, owner: observation.owner, block: Object.freeze({ id, accountHeight, momentumHeight }) });
+      !Number.isSafeInteger(momentumHeight) || momentumHeight < 1 || momentumHeight > anchor.height ||
+      !['undefined', 'boolean'].includes(typeof rejected)) return null;
+  const block = Object.freeze({ id, accountHeight, momentumHeight, ...(rejected ? { rejected } : {}) });
+  return Object.freeze({ ...anchor, owner: observation.owner, block });
 }
 
 export function normalizeFixtureObserverIds(ids) {

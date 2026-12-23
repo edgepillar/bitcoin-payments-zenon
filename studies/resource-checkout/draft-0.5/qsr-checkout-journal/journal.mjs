@@ -19,6 +19,8 @@ export class SettlementTimeError extends Error {}
 const providerPriceScale = 1_000n;
 // A go-zenon node refuses to roll back more than 30 momentums, so a block this deep is final.
 const finalDepth = 30;
+// The contract keeps a fusion for 3,600 momentums. A quote may promise at most one more hour, or no Fuse could meet it.
+const longestFusionPromise = 3_600 + 360;
 const fixturePayloadLimit = 4096;
 const minimumHeightColumn = 'min_eligible_height INTEGER CHECK (min_eligible_height > 0)';
 const cancellationSchema = `
@@ -620,6 +622,22 @@ class Journal {
     `).get(exceptCancellationOrderId));
   }
 
+  // The current momentum height, or null while no anchor can be read.
+  #anchorHeight() {
+    try {
+      return normalizeFixtureAnchor(this.#readFixtureAnchor?.())?.height ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Every recorded superseding block is final. An account frontier below one of them is out of date.
+  #currentFrontier(observation) {
+    const frontier = normalizeFixtureAccountFrontier(observation);
+    const { height } = this.#db.prepare('SELECT max(account_height) AS height FROM superseded_operations').get();
+    return frontier !== null && frontier.frontierHeight >= (height ?? 0) ? frontier : null;
+  }
+
   #readProviderBudget(expectedFrontier) {
     try {
       const anchor = normalizeFixtureAnchor(this.#readFixtureAnchor?.());
@@ -737,6 +755,11 @@ class Journal {
       const now = integer(this.#clock(), 'clock', 0);
       const lastPaymentAt = taskDeadlineAt === undefined ? Infinity : taskDeadlineAt - this.#policy.minDeliveryMs;
       requireCondition(lastPaymentAt > now, 'task deadline leaves no time for delivery');
+      if (minEligibleHeight != null && this.#readFixtureAnchor) {
+        const height = this.#anchorHeight();
+        requireCondition(height !== null && minEligibleHeight <= height + longestFusionPromise,
+          'quoted cancellation height is out of reach or cannot be checked');
+      }
       this.#db.prepare("UPDATE orders SET inventory = 'released' WHERE inventory = 'reserved' AND expires_at <= ?").run(now);
       const taskIdentity = taskId ?? receiveTask?.incomingId;
       if (taskIdentity !== undefined) {
@@ -1046,7 +1069,7 @@ class Journal {
       if (this.#providerAccountHeld()) {
         return { orderId, fuseId: null, executionAuthorized: false, status: 'account-held' };
       }
-      const frontier = this.#policy.requireFuseFrontier ? normalizeFixtureAccountFrontier(accountFrontier) : null;
+      const frontier = this.#policy.requireFuseFrontier ? this.#currentFrontier(accountFrontier) : null;
       if (this.#policy.requireFuseFrontier && (!requiresPreparedPayload || frontier === null)) {
         return { orderId, fuseId: null, executionAuthorized: false, status: 'frontier-unobserved' };
       }
@@ -1135,14 +1158,22 @@ class Journal {
     return false;
   }
 
+  // The chain can fall back below the reclaim height after a cancellation began. The contract rejects one that is early.
+  #cancellationDue(orderId) {
+    if (!this.#readFixtureAnchor) return true;
+    const height = this.#anchorHeight();
+    return height !== null && height >= reclaimTerms(this.#order(orderId)).earliestHeight;
+  }
+
   #checkSigningFrontier(tables, orderId, observation) {
     return this.#write(() => {
       const preparation = this.#readPreparation(tables, orderId);
       if (preparation?.payload !== null || !this.#checkFrontier(tables, orderId, preparation, observation)) return false;
+      // A Fuse without stored bytes is no longer signed once its deadline has passed. Its payment may be refunded.
+      if (tables === fusePublication && this.#deliveryDeadlineReached(this.#order(orderId))) return false;
+      if (tables === cancelPublication && !this.#cancellationDue(orderId)) return false;
       if (!this.#policy.requireProviderPlasma) return true;
       if (preparation.providerPlasma !== null) return false;
-      // An unsigned Fuse past its deadline can still time out. Signed bytes stay publishable.
-      if (tables === fusePublication && this.#deliveryDeadlineReached(this.#order(orderId))) return false;
       const terms = this.#providerOperationPlasma(tables, observation);
       if (!terms || (tables === fusePublication && !this.#fusionPriceAllowed(terms.price))) return false;
       this.#db.prepare('INSERT INTO provider_plasma_signing VALUES (?, ?, ?)').run(orderId, tables.operation, terms.price);
@@ -1215,6 +1246,7 @@ class Journal {
       const repeated = original.publicationState === 'authorized' &&
         matchesFixtureAccountFrontier(original.accountFrontier, observedFrontier);
       const publicationAuthorized = (repeated || this.#checkFrontier(tables, orderId, original, observedFrontier)) &&
+        (tables !== cancelPublication || this.#cancellationDue(orderId)) &&
         (!this.#policy.requireProviderPlasma || this.#providerOperationPlasma(tables, observedFrontier, { signed: terms }) !== null);
       if (publicationAuthorized) {
         this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'authorized' WHERE order_id = ?`).run(orderId);
@@ -1307,7 +1339,8 @@ class Journal {
       // The first verified observation decides. A missed deadline already owes the full payment, so a low
       // eligibility height adds no second claim.
       const late = this.#deliveryDeadlineReached(order);
-      const shortfall = !late && order.minEligibleHeight !== undefined && eligibleHeight < order.minEligibleHeight;
+      const shortfall = !late && order.liability === null &&
+        order.minEligibleHeight !== undefined && eligibleHeight < order.minEligibleHeight;
       if (shortfall && (!this.#policy.compensateDeliveryShortfall || !preparation?.accountFrontier)) return order;
       this.#recordObservationAgreement(orderId, 'fuse-observed', agreement);
       if (shortfall) {
@@ -1348,7 +1381,7 @@ class Journal {
       if (this.#providerAccountHeld()) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, accountHeld: true };
       }
-      const frontier = this.#policy.requireCancelFrontier ? normalizeFixtureAccountFrontier(accountFrontier) : null;
+      const frontier = this.#policy.requireCancelFrontier ? this.#currentFrontier(accountFrontier) : null;
       if (this.#policy.requireCancelFrontier && (!requiresPreparedPayload || frontier === null)) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, frontierUnobserved: true };
       }
@@ -1417,7 +1450,7 @@ class Journal {
         if (existing.returnId !== returnId || existing.cancelHeight !== cancelHeight) return null;
         return { ...existing, executionAuthorized: false };
       }
-      const frontier = normalizeFixtureAccountFrontier(observedFrontier);
+      const frontier = this.#currentFrontier(observedFrontier);
       const cancelPredecessor = cancelPreparation?.accountFrontier;
       const foreignHeight = this.#foreignHeightAfterCancel(orderId, cancelPreparation);
       const follows = foreignHeight === null ? frontier?.frontierId === cancelId &&
@@ -1530,7 +1563,9 @@ class Journal {
   #claimUndelivered(order) {
     const { orderId, liability } = order;
     if (liability !== null && liability !== 'overpaid') return;
-    requireCondition(this.#deliveryDeadlineReached(order), 'a lot is freed only after a missed delivery deadline');
+    // A settlement from before v14 has no recorded deadline. Its Fuse can never be delivered, so the claim is certain.
+    requireCondition(order.deliveryDeadlineAt === undefined || this.#deliveryDeadlineReached(order),
+      'a lot is freed only after a missed delivery deadline');
     requireCondition(this.readCompensation(orderId) === null, 'the excess of a removed delivery was already approved');
     this.#db.prepare(`
       INSERT INTO liabilities VALUES (?, 'delivery-timeout') ON CONFLICT (order_id) DO UPDATE SET reason = excluded.reason
@@ -1539,8 +1574,9 @@ class Journal {
 
   /**
    * Close an operation that can never be applied, because another final block holds its account height. This includes
-   * an operation that was recorded as confirmed before a rollback removed it. A superseded Fuse frees its lot and leaves
-   * a claim for the full payment. A superseded CancelFuse or Receive can start again under a new identity.
+   * an operation that was recorded as confirmed before a rollback removed it. A CancelFuse whose own final block was
+   * rejected by the contract changed nothing and is closed as well. A superseded Fuse frees its lot and leaves a claim
+   * for the full payment. A superseded CancelFuse or Receive can start again under a new identity.
    * Returns null while the evidence does not prove this.
    */
   recordSupersededOperation({ orderId, operation }, observation) {
@@ -1550,7 +1586,7 @@ class Journal {
       const order = this.#order(orderId);
       const { facts, agreement } = this.#verifiedFacts(observation, 'AccountBlock', observation?.block?.id, projectFixtureAccountBlock);
       if (!facts || facts.height - facts.block.momentumHeight < finalDepth) return null;
-      const { id: blockId, accountHeight, momentumHeight } = facts.block;
+      const { id: blockId, accountHeight, momentumHeight, rejected = false } = facts.block;
       const find = () => readSupersededOperations(this.#db, orderId)
         .find((entry) => entry.operation === operation && entry.accountHeight === accountHeight);
       const recorded = find();
@@ -1559,7 +1595,9 @@ class Journal {
         return recorded;
       }
       const open = this.#openOperation(tables, order);
-      if (open.accountHeight !== accountHeight || open.operationId === blockId) return null;
+      // A rejected Fuse stays open, because the contract sends its QSR back and that refund still has to be received.
+      const ineffective = open.operationId !== blockId || (rejected && tables === cancelPublication);
+      if (open.accountHeight !== accountHeight || !ineffective) return null;
       const { job, inventory, eligibleHeight, returnId, receiveHeight } = order;
       const returned = inventory === 'recovered';
       // A returned lot needs the account again, and only one operation may hold it.
@@ -1572,6 +1610,7 @@ class Journal {
       this.#db.prepare('INSERT INTO superseded_operations VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(orderId, operation, accountHeight, open.operationId, open.payloadSha256, blockId, JSON.stringify({
           momentumHeight, observedHeight: facts.height, observedAnchorId: facts.anchorId,
+          ...(open.operationId === blockId ? { rejected } : {}),
           ...(agreement ? { observerIds: agreement.observerIds } : {}),
           ...(authorization ? { authorization: JSON.parse(authorization.receipt) } : {}),
           ...(returned ? { removed: { returnId, receiveHeight } } : job === 'delivered' && tables === fusePublication ?
@@ -1604,6 +1643,8 @@ class Journal {
 
 export function createJournal(path, options) {
   const validated = validatePolicy(options.policy);
+  requireCondition(!validated.requireReturnReceive || validated.requireCancelFrontier,
+    'Receive authority requires a guarded CancelFuse');
   const db = openDatabase(path, true);
   try {
     const journal = new Journal(db, validated, options);

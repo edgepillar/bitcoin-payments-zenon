@@ -59,6 +59,8 @@ function envelope(preparation, terms, payload = Buffer.from(JSON.stringify(terms
 const published = ({ payloadSha256, accountFrontier }) => ({ payloadSha256, accountFrontier });
 
 test('quote admission respects unpaid slots, stock, the held account and one order per beneficiary and incoming send', (t) => {
+  const terms = { ...policy, requireFuseFrontier: true, requireReturnReceive: true };
+  assert.throws(() => createJournal('unused', { policy: terms, clock: () => 0 }), /requires a guarded CancelFuse/);
   const f = fixture(t, 'admission', policy);
   const task = { incomingId: 'fixture-incoming-send', startHeight: 5, deadlineHeight: 90 };
   const first = f.journal.quote(identities('first'));
@@ -72,6 +74,10 @@ test('quote admission respects unpaid slots, stock, the held account and one ord
   const { beneficiary } = identities('second');
   assert.throws(() => f.journal.quote({ ...identities('third'), beneficiary, buyerReceiveTask: task }), /task already has an order/);
   assert.equal(f.journal.snapshot().unpaidQuotes, 0);
+  // A Fuse sent now could be cancelled after 3,600 momentums. A promise far beyond that could never be met.
+  const promise = (minEligibleHeight) => f.journal.quote({ ...identities('promise'), minEligibleHeight });
+  assert.throws(() => promise(10 + 3_600 + 361), /out of reach/);
+  assert.throws(() => promise(10 + 3_600 + 360), /inventory admission refused/);
   assert.throws(() => f.journal.quote({ ...identities('third'), buyerReceiveTask: task }), /inventory admission refused/);
   assert.equal(f.journal.snapshot().availableUnits, 0);
 });

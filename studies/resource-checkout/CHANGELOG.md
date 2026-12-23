@@ -1,5 +1,14 @@
 # Changelog
 
+## Draft 0.5.1 remaining dead ends
+
+- Close a CancelFuse that the contract rejected and start it again. Until now it held the provider account for good.
+- Refuse to sign or publish a CancelFuse while the chain is below its reclaim height, and refuse a new operation on an account frontier below a recorded final block. Both could end in the same permanent hold.
+- Refuse the first Fuse signature after the delivery deadline in every guarded profile, not only in the provider profile.
+- Close a dead Fuse of a settlement from before v14, which has no recorded deadline.
+- Refuse a promised cancellation height that no Fuse can reach, and a policy that guards the receive but not its cancellation.
+- Record one claim when the clock steps back between a missed deadline and a late delivery.
+
 ## Draft 0.5.1 discovery counts and CI
 
 - Report absent and unknown tasks, undecided answers, offers that were not shown and the reasons why a provider did not count. Two cohorts without evidence and with negative answers used to give the same report.

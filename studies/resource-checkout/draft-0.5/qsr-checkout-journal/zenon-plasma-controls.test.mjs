@@ -216,6 +216,7 @@ test('a journal that does not record signing authority keeps the Fuse held past 
   const { payload: stored, accountFrontier } = f.journal.readFusePreparation(order.orderId);
   assert.equal(stored, null);
   assert.equal(f.journal.recordDeliveryTimeout(order.orderId).job, 'unresolved');
+  assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, view), false);
 
   const payload = Buffer.from('signed before the frontier moved');
   const envelope = {
