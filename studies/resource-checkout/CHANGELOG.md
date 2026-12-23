@@ -1,5 +1,9 @@
 # Changelog
 
+## Draft 0.5.1 experience question
+
+- Link a public question about recent Plasma experience that names no offer or price, and state when the released contract can reject an operation.
+
 ## Draft 0.5.1 approved time conflicts
 
 - Let an operator approve a paid invoice whose settlement time conflicts with its order. It becomes a refund claim and is never delivered. Journals upgrade to v18 and v19 to keep the approval.

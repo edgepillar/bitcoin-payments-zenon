@@ -10,6 +10,8 @@ The proposal tests a BTC checkout for an existing Zenon resource service. Lightn
 
 There is no demonstrated general Zenon advantage over Lightning for ordinary BTC payments, no measured demand and no established route to broad adoption. The current recommendation is bounded discovery, not an implementation or funding commitment. Generic Lightning fulfillment and recovery findings could be useful even if this particular paid service fails.
 
+Have you needed Zenon Plasma recently? Please [share what you tried and whether it worked in time](https://github.com/edgepillar/bitcoin-payments-zenon/issues/16). "The free option was fine" is just as useful as a problem.
+
 | Read | Purpose |
 | --- | --- |
 | [Reviewer brief](studies/resource-checkout/docs/reviewer-brief.md) | Fit with Spiral's question, strongest objections and current decision |

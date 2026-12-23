@@ -3,14 +3,14 @@
   "base_tree": "85764fd25b7b2988ceef22abb7fad4b26170caea",
   "files": [
     {
-      "bytes": 3419,
+      "bytes": 3643,
       "path": "README.md",
-      "sha256": "2edea0f1b7da911730d9e45076cbc61d17e3d77ae06105b41cd152527a39f3fc"
+      "sha256": "6f95f8fc489786c9b6f4bde9b25229f39e964da78271b5cfbb43d60d14b8902a"
     },
     {
-      "bytes": 15957,
+      "bytes": 16525,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "1ae6cb5b8f164c782727f10665b5a108368b98d38239fca46977e76d3390fc75"
+      "sha256": "40f31fb2bd976afb3e6aa3f656a9c9411139cd1f4baf7eeaaf0ebf0c0051e36a"
     },
     {
       "bytes": 16975,

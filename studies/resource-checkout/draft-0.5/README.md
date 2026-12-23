@@ -54,7 +54,7 @@ These behaviors are known. Each needs a decision before a funded trial.
 - Quotes need no payment or proof of control. An unpaid quote can fill a reservation slot, or block the same beneficiary's quote for the same incoming send, until it expires. A gateway must limit quote requests.
 - An excess of any size stays an open claim, even when it is too small to pay out.
 - Lateness follows the first verified observation. An observer outage can make a Fuse that landed on time refundable.
-- An operation that the account chain includes but the contract rejects stays unresolved. The journal has no operation that records a failed contract result.
+- An operation that the account chain includes but the contract rejects stays unresolved. The journal has no operation that records a failed contract result. The released [contract](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/embedded/implementation/plasma.go#L47-L50) rechecks a Fuse only for what the [node checks on the send](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/vm.go#L138-L142), so a valid Fuse should not fail there. It rejects a CancelFuse that is [not due or whose entry is gone](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/embedded/implementation/plasma.go#L111-L119).
 - The provider account must have one writer. The journal can adopt another wallet's receive of a refund, but not another writer's cancellation of a sold lot.
 
 ## Reproduce the two fixtures
