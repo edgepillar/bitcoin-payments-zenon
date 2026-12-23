@@ -1,5 +1,9 @@
 # Changelog
 
+## Draft 0.5.1 approved time conflicts
+
+- Let an operator approve a paid invoice whose settlement time conflicts with its order. It becomes a refund claim and is never delivered. Journals upgrade to v18 and v19 to keep the approval.
+
 ## Draft 0.5.1 superseded operations
 
 - Close a Fuse, CancelFuse or Receive that can never be applied once another block holds its account height at least 30 momentums deep. This frees a dead Fuse's lot, restarts recovery and releases the provider account.

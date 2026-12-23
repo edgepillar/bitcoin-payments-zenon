@@ -11,8 +11,8 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-const schemaVersion = 16;
-const providerPlasmaSchemaVersion = 17;
+const schemaVersion = 18;
+const providerPlasmaSchemaVersion = 19;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
@@ -132,6 +132,13 @@ const supersededSchema = `
   ) STRICT;
 `;
 
+const settlementApprovalSchema = `
+  CREATE TABLE settlement_approvals (
+    order_id TEXT PRIMARY KEY REFERENCES settlements (order_id),
+    approval_id TEXT NOT NULL UNIQUE
+  ) STRICT;
+`;
+
 const preparationSchema = ({ preparation, parent }) => `
   CREATE TABLE ${preparation} (
     order_id TEXT PRIMARY KEY REFERENCES ${parent} (order_id),
@@ -218,6 +225,7 @@ const schema = `
   ${taskPriceSchema}
   ${buyerReceiveSchema}
   ${supersededSchema}
+  ${settlementApprovalSchema}
 `;
 
 const orderColumns = `
@@ -484,9 +492,10 @@ function upgradeJournal(db) {
       DROP TABLE old_liabilities;
     `);
   }
+  if (version < 16) db.exec(supersededSchema);
   if (version < schemaVersion) {
     db.exec(`
-      ${supersededSchema}
+      ${settlementApprovalSchema}
       PRAGMA user_version = ${accountsProviderPlasma(version) ? providerPlasmaSchemaVersion : schemaVersion};
     `);
   }
@@ -824,7 +833,11 @@ class Journal {
     });
   }
 
-  acceptSettlement(observation, { lndSecondPrecision = false } = {}) {
+  /**
+   * Record one settled invoice as a job or a claim. A settlement time that conflicts with the order or the journal
+   * clock needs an operator's timeApprovalId. Such a payment is refunded and never delivered.
+   */
+  acceptSettlement(observation, { lndSecondPrecision = false, timeApprovalId } = {}) {
     const { paymentId, network, receiver, amountMsat, settledAt, orderHint } = observation;
     requireCondition(network === fixtureProfile.network && receiver === fixtureProfile.receiver,
       'settlement outside the fixture domain');
@@ -832,6 +845,7 @@ class Journal {
     integer(amountMsat, 'amountMsat');
     integer(settledAt, 'settledAt', 0);
     if (orderHint !== undefined) fixtureId(orderHint, 'orderHint');
+    if (timeApprovalId !== undefined) fixtureId(timeApprovalId, 'timeApprovalId');
     return this.#write(() => {
       // Only the immutable invoice identity selects the order. The hint is advisory.
       const row = this.#db.prepare('SELECT id FROM orders WHERE payment_id = ?').get(paymentId);
@@ -845,15 +859,18 @@ class Journal {
       }
       const now = integer(this.#clock(), 'clock', 0);
       const allowedSkew = lndSecondPrecision === true ? lndForwardSkewMs : 0;
-      if (order.createdAt > settledAt || settledAt - now > allowedSkew) {
-        throw new SettlementTimeError('invalid settlement time');
-      }
+      const conflict = order.createdAt > settledAt || settledAt - now > allowedSkew;
+      if (conflict && timeApprovalId === undefined) throw new SettlementTimeError('invalid settlement time');
       requireCondition(order.inventory === 'reserved' || order.inventory === 'released',
         'settlement is inconsistent with the order inventory');
       integer(now + deliveryWindowMs, 'deliveryDeadlineAt');
       this.#db.prepare('INSERT INTO settlements VALUES (?, ?, ?, ?, ?)')
         .run(paymentId, order.orderId, settledAt, amountMsat, now);
-      const late = order.inventory === 'released' || now >= order.expiresAt;
+      if (conflict) {
+        requireCondition(!this.#decisionIdentityUsed(timeApprovalId), 'approval identity already in use');
+        this.#db.prepare('INSERT INTO settlement_approvals VALUES (?, ?)').run(order.orderId, timeApprovalId);
+      }
+      const late = conflict || order.inventory === 'released' || now >= order.expiresAt;
       // BOLT 4 lets a payer send up to twice the invoice amount. Deliver that, and owe the excess once delivered.
       const excessMsat = amountMsat - order.amountMsat;
       const reason = excessMsat > order.amountMsat || (late && excessMsat > 0) ? 'overpaid' : late ? 'quote-expired' : null;
@@ -908,11 +925,13 @@ class Journal {
     return row ? { ...row } : null;
   }
 
-  #compensationIdentityUsed(id) {
+  #decisionIdentityUsed(id) {
     return Boolean(this.#db.prepare(`
       SELECT 1 FROM compensations WHERE approval_id = :id OR payout_id = :id OR receipt_id = :id
       UNION ALL
       SELECT 1 FROM shortfall_compensations WHERE approval_id = :id OR payout_id = :id OR receipt_id = :id
+      UNION ALL
+      SELECT 1 FROM settlement_approvals WHERE approval_id = :id
       LIMIT 1
     `).get({ ':id': id }));
   }
@@ -942,8 +961,8 @@ class Journal {
         return { ...existing, executionAuthorized: false };
       }
       const table = payoutTable(order);
-      requireCondition(approvalId !== payoutId && !this.#compensationIdentityUsed(approvalId) &&
-        !this.#compensationIdentityUsed(payoutId), 'compensation identity already in use');
+      requireCondition(approvalId !== payoutId && !this.#decisionIdentityUsed(approvalId) &&
+        !this.#decisionIdentityUsed(payoutId), 'compensation identity already in use');
       this.#db.prepare(`INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`)
         .run(orderId, approvalId, payoutId, destination);
       return { approvalId, payoutId, destination, payoutReceiptId: null, executionAuthorized: true };
@@ -967,7 +986,7 @@ class Journal {
         return intent;
       }
       const table = payoutTable(order);
-      requireCondition(!this.#compensationIdentityUsed(observation.receiptId), 'compensation receipt already in use');
+      requireCondition(!this.#decisionIdentityUsed(observation.receiptId), 'compensation receipt already in use');
       this.#db.prepare(`UPDATE ${table} SET receipt_id = ? WHERE order_id = ?`).run(observation.receiptId, orderId);
       return { ...intent, payoutReceiptId: observation.receiptId };
     });
@@ -1667,6 +1686,8 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
           SELECT step, receipt FROM observation_agreements WHERE order_id = ? ORDER BY step
         `).all(id).map(({ step, receipt }) => ({ step, ...JSON.parse(receipt) }));
       }
+      const approval = version >= 18 ? db.prepare('SELECT approval_id FROM settlement_approvals WHERE order_id = ?').get(id) : null;
+      if (approval) order.timeApprovalId = approval.approval_id;
       const superseded = version >= 16 ? readSupersededOperations(db, id) : [];
       if (superseded.length > 0) order.supersededOperations = superseded;
       if (order.buyerReceiveTask) {

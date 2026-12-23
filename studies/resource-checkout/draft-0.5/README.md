@@ -13,7 +13,7 @@ Start with the [fixed 12-QSR, 500-sat offer](draft-0.5-discovery-offer.md), [int
 | CancelFuse and recovery | Keep the commitment through cancellation eligibility and the linked refund and receive. Release inventory only with verified spendability and a matching authorized account frontier. Hold the original intent through ambiguous results. |
 | Compensation | Bind each eligible refund to the original payment liability, approved claimant and one payout destination. Keep uncertainty outstanding until the original payout is observed. A missed delivery deadline creates a liability for the full payment, even while a Fuse may still be delivered. The approval must name that Fuse. |
 
-For new settlements the journal keeps the payment timestamp, local observation timestamp and observed amount. The LND adapter tolerates one second of clock skew in either direction. A settlement reported before the order's creation within that tolerance is recorded at the creation time. Quote expiry uses the first valid local observation. The delivery deadline is the earlier of two minutes after that observation and the caller-supplied task deadline when present. The fixed receive offer requires the caller to supply the ten-minute task deadline. The first verified observation on the journal clock decides whether a delivery met that deadline.
+For new settlements the journal keeps the payment timestamp, local observation timestamp and observed amount. The LND adapter tolerates one second of clock skew in either direction. A settlement reported before the order's creation within that tolerance is recorded at the creation time. A paid invoice outside it is reported with the reason `settlement-time`. The journal then waits for an operator's `timeApprovalId`, because an invoice settled before its order existed may belong to something else. An approved payment becomes a refund claim and is never delivered. Quote expiry uses the first valid local observation. The delivery deadline is the earlier of two minutes after that observation and the caller-supplied task deadline when present. The fixed receive offer requires the caller to supply the ten-minute task deadline. The first verified observation on the journal clock decides whether a delivery met that deadline.
 
 `minDeliveryMs` defaults to 0 and can be set up to the two-minute delivery window. It closes payment that long before the task deadline, so a paid order keeps time for its Fuse. The operator must measure a suitable value.
 
@@ -23,7 +23,7 @@ The journal tracks three things separately, so an open question about one does n
 
 | Record | Opens when | Closes when |
 | --- | --- | --- |
-| Customer claim | The payment is late or above twice the price, an overpaid order is delivered, or the delivery deadline passes without a verified delivery. With shortfall compensation enabled, also when the delivered Fuse becomes cancellable before the quoted height. | The original payout is confirmed. |
+| Customer claim | The payment is late, above twice the price or has an approved time conflict, an overpaid order is delivered, or the delivery deadline passes without a verified delivery. With shortfall compensation enabled, also when the delivered Fuse becomes cancellable before the quoted height. | The original payout is confirmed. |
 | Committed lot | An accepted payment creates a job. | The deadline passes and no Fuse can have been signed, the Fuse is superseded, or the original QSR return is verified as spendable. |
 | Provider account hold | A Fuse or CancelFuse intent is created. | The Fuse is confirmed, superseded, or times out without ever being cleared for signing. A cancellation holds the account until it is superseded or its return is spendable. |
 
@@ -45,13 +45,12 @@ A foreign block, a lost signature or a crash can leave a Fuse, CancelFuse or Rec
 
 If nothing holds the height yet, the operator can first publish any other block from the account. The closed operation keeps its identity, payload hash and evidence, and neither its identity nor its payload can be used again. The check needs a recorded account frontier. Policies without frontier checks cannot use it.
 
-`snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Later versions keep that parity. Even versions are ordinary and odd versions account for provider Plasma. Reopening upgrades ordinary journals to v16 and provider journals to v17 while retaining the original policy and records. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
+`snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Later versions keep that parity. Even versions are ordinary and odd versions account for provider Plasma. Reopening upgrades ordinary journals to v18 and provider journals to v19 while retaining the original policy and records. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
 
 ### Open design limits
 
 These behaviors are known. Each needs a decision before a funded trial.
 
-- A settlement outside the one-second skew tolerance is reported with the reason `settlement-time` and records no liability. The invoice is paid, so an operator must reconcile it. The journal does not refund it by itself, because an invoice settled before its order existed may belong to something else.
 - Quotes need no payment or proof of control. An unpaid quote can fill a reservation slot, or block the same beneficiary's quote for the same incoming send, until it expires. A gateway must limit quote requests.
 - An excess of any size stays an open claim, even when it is too small to pay out.
 - Lateness follows the first verified observation. An observer outage can make a Fuse that landed on time refundable.
@@ -82,15 +81,15 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Discovery intake | Four cases, including the CLI stderr check, run with Node 22's SQLite module disabled. |
 | Exposure | Five cases with SQLite disabled cover verified duration, unresolved lower bounds, journal release, invalid traces and CLI refusal. |
 | LND timing | Two cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen and first observation at expiry. |
-| Lightning checkout accounting | Twelve cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities and historical SQLite upgrade. |
+| Lightning checkout accounting | Thirteen cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, approved time conflicts, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities and historical SQLite upgrade. |
 | Zenon Plasma controls | Eight cases cover price ceilings and recovery, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Journal guards | Five cases cover quote admission, single-use signing grants and payloads, reclaim eligibility, return identity reuse and observer agreement. |
-| Superseded operations | Six cases cover the required depth and account height, paired observers, retained claims, restarted cancellations and receives, adopted receives, and upgrades from v14 and v15. |
+| Superseded operations | Seven cases cover the required depth and account height, paired observers, retained claims, restarted cancellations and receives, adopted receives, and upgrades from v14, v15 and v17. |
 | Random journal histories | Five cases run 16 seeded histories that interleave orders with foreign account blocks, lost replies, clock jumps and reopens, with and without paired observers. After every step a small model checks payments, claims, refunds, lots and the account hold. Every history must then wind down to an idle account with all stock returned. Set `JOURNAL_HISTORY_OFFSET` to explore other seeds. |
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 48 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 50 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

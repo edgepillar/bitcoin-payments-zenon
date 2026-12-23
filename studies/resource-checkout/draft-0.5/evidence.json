@@ -89,7 +89,7 @@
         "file": "qsr-checkout-profiles/lnd-lookup.test.mjs"
       },
       "lnd_checkout_core": {
-        "cases": 12,
+        "cases": 13,
         "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"
       },
       "zenon_plasma_controls": {
@@ -101,7 +101,7 @@
         "file": "qsr-checkout-journal/journal-guards.test.mjs"
       },
       "journal_superseded": {
-        "cases": 6,
+        "cases": 7,
         "file": "qsr-checkout-journal/journal-superseded.test.mjs"
       },
       "journal_histories": {

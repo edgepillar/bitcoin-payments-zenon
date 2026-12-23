@@ -42,7 +42,7 @@ function checkout(t, label, terms = policy) {
   };
 }
 
-function observe(journal, order, fields = {}) {
+function observe(journal, order, fields = {}, options = {}) {
   const paymentHash = hash(order.orderId);
   return createLndFixtureObserver({
     journal,
@@ -55,7 +55,7 @@ function observe(journal, order, fields = {}) {
         },
       };
     },
-  }).observeOrder(order.orderId);
+  }).observeOrder(order.orderId, options);
 }
 
 function approval(order, reason, amountMsat = order.amountMsat) {
@@ -309,6 +309,32 @@ test('LND backward skew is bounded at 1000 ms and records the settlement at orde
   assert.equal(observe(f.journal, beyond, { settle_date: '11' }).reason, 'quote-expired');
 });
 
+test('an operator approval turns a paid invoice with a conflicting time into a claim, never a delivery', (t) => {
+  const f = checkout(t, 'conflict');
+  const early = f.quote('conflict-early');
+  const later = f.quote('conflict-later');
+  const conflict = { status: 'invalid-observation', orderId: early.orderId, reason: 'settlement-time' };
+  const timeApprovalId = 'fixture-time-approval';
+  assert.deepEqual(observe(f.journal, early, { settle_date: '5' }), conflict);
+  assert.equal(f.journal.snapshot().settlements, 0);
+  const recorded = { status: 'liability-recorded', orderId: early.orderId, reason: 'quote-expired' };
+  assert.deepEqual(observe(f.journal, early, { settle_date: '5' }, { timeApprovalId }), recorded);
+  f.reopen();
+  assert.deepEqual(observe(f.journal, early, { settle_date: '5' }), recorded);
+  const { order } = readReconciliation(f.path, { orderId: early.orderId });
+  assert.deepEqual([order.settledAt, order.job, order.inventory, order.timeApprovalId], [5_000, null, 'released', timeApprovalId]);
+  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '5000' });
+
+  // One approval settles one question. It cannot pay the refund or accept another payment.
+  assert.throws(() => f.journal.beginCompensation({ ...approval(early, 'quote-expired'), approvalId: timeApprovalId }), /already in use/);
+  assert.throws(() => observe(f.journal, later, { settle_date: '90' }, { timeApprovalId }), /already in use/);
+  assert.equal(f.journal.beginCompensation(approval(early, 'quote-expired')).executionAuthorized, true);
+  // An approval changes nothing while the time is acceptable.
+  assert.deepEqual(observe(f.journal, later, {}, { timeApprovalId: 'fixture-unneeded-approval' }),
+    { status: 'job-recorded', orderId: later.orderId, job: 'ready' });
+  assert.equal(readReconciliation(f.path, { orderId: later.orderId }).order.timeApprovalId, undefined);
+});
+
 test('compensation rejects conflicting intent, conflicting receipt and cross-order identity reuse', (t) => {
   const f = checkout(t, 'payout');
   const a = f.quote('payout-a');
@@ -349,6 +375,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       ALTER TABLE settlements DROP COLUMN paid_msat;
       ALTER TABLE settlements DROP COLUMN observed_at;
       DROP TABLE superseded_operations;
+      DROP TABLE settlement_approvals;
       PRAGMA user_version = 12;
     `);
   } finally {
@@ -357,7 +384,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 16);
+  assert.equal(report.schemaVersion, 18);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);

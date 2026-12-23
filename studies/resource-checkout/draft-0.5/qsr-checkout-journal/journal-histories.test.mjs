@@ -13,7 +13,7 @@ import { createSyntheticAgreementReader } from './synthetic-zenon-observations.m
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
 // The packaged seeds were chosen because together they reach every state named in the last case.
-const packagedOffset = 32;
+const packagedOffset = 96;
 const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? packagedOffset);
 const steps = 55;
 const historiesPerProfile = 4;
@@ -29,7 +29,7 @@ const policy = {
   requireCancelFrontier: true, requireReturnReceive: true, compensateDeliveryShortfall: true,
 };
 const refusals = new RegExp(['account held', 'admission refused', 'no time for delivery', 'not been established or reached',
-  'existing claim', 'missed delivery deadline', 'not eligible'].join('|'));
+  'existing claim', 'missed delivery deadline', 'not eligible', 'invalid settlement time'].join('|'));
 const weights = {
   quote: 4, settle: 4, begin: 5, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
   supersede: 3, foreignBlock: 1, wait: 3, reopen: 1,
@@ -238,15 +238,21 @@ function createHistory(path, seed, terms) {
       const quoted = { orderId: id('order'), beneficiary: id('beneficiary'), paymentId: id('payment') };
       if (chance(0.6)) quoted.minEligibleHeight = chain.height + 3_600;
       const taskDeadlineAt = chance(0.3) ? now + pick([10_000, 60_000, 200_000]) : undefined;
-      if (attempt(() => journal.quote({ ...quoted, taskDeadlineAt }))) orders.push({ ...quoted, superseded: [] });
+      const accepted = attempt(() => journal.quote({ ...quoted, taskDeadlineAt }));
+      if (accepted) orders.push({ ...quoted, createdAt: accepted.createdAt, superseded: [] });
     },
     settle: () => act(({ paid }) => !paid, (order) => {
       order.paid = pick([price, price, price, price + 1, 2 * price, 2 * price + 1]);
-      const { job, expiresAt, deliveryDeadlineAt } = journal.acceptSettlement({
-        paymentId: order.paymentId, network, receiver, amountMsat: order.paid, settledAt: now,
-      });
-      order.deadline = deliveryDeadlineAt;
-      assert.equal(job, now < expiresAt && order.paid <= 2 * price ? 'ready' : null);
+      // A lagging Lightning clock can date the payment before its order. Only an approval may record that.
+      const lagging = chance(fault / 2);
+      const settlement = {
+        paymentId: order.paymentId, network, receiver, amountMsat: order.paid, settledAt: lagging ? order.createdAt - 1 : now,
+      };
+      if (lagging) assert.equal(attempt(() => journal.acceptSettlement(settlement)), null);
+      const { job, expiresAt, deliveryDeadlineAt } = journal.acceptSettlement(settlement,
+        lagging ? { timeApprovalId: id('time-approval') } : {});
+      Object.assign(order, { deadline: deliveryDeadlineAt, lagging });
+      assert.equal(job, !lagging && now < expiresAt && order.paid <= 2 * price ? 'ready' : null);
     }),
     begin: () => act(({ paid, fuseId, orderId }) =>
       paid && (!fuseId || chance(0.1)) && journal.readOrder(orderId).job !== null, (order) => {
@@ -400,7 +406,7 @@ for (const [index, [name, extra]] of profiles.entries()) {
   });
 }
 
-test('the packaged histories reach late, short, refunded, reclaimed and superseded operations', { skip: offset !== packagedOffset }, () => {
+test('the packaged histories reach every kind of claim, recovery and superseded operation', { skip: offset !== packagedOffset }, () => {
   const delivered = reached.filter(({ verifiedAt }) => verifiedAt);
   assert.ok(delivered.some(({ verifiedAt, deadline }) => verifiedAt < deadline));
   assert.ok(delivered.some(({ verifiedAt, deadline }) => verifiedAt >= deadline));
@@ -408,4 +414,5 @@ test('the packaged histories reach late, short, refunded, reclaimed and supersed
   assert.ok(reached.some(({ refunded, recovered }) => refunded && recovered));
   assert.deepEqual([...new Set(reached.flatMap(({ superseded }) => superseded))].sort(), ['CancelFuse', 'Fuse', 'Receive']);
   assert.ok(reached.some(({ foreignReceive, recovered }) => foreignReceive && recovered));
+  assert.ok(reached.some(({ lagging, refunded }) => lagging && refunded));
 });

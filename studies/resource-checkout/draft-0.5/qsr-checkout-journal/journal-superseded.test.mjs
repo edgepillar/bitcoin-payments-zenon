@@ -40,15 +40,16 @@ function fixture(t, name, terms) {
   };
   f.journal = createJournal(path, { ...options, policy: terms });
   t.after(() => f.journal.close());
-  // Reopen the file, optionally as a journal written before superseded operations existed.
-  f.reopen = (previousVersion, orderId) => {
+  // Reopen the file, optionally as a journal written by an earlier version.
+  f.reopen = (previousVersion, orderId, superseded) => {
     f.journal.close();
     if (previousVersion) {
       const legacy = new DatabaseSync(path);
-      legacy.exec(`DROP TABLE superseded_operations; PRAGMA user_version = ${previousVersion};`);
+      if (previousVersion < 16) legacy.exec('DROP TABLE superseded_operations;');
+      legacy.exec(`DROP TABLE settlement_approvals; PRAGMA user_version = ${previousVersion};`);
       legacy.close();
       const { schemaVersion, order } = readReconciliation(path, { orderId });
-      assert.deepEqual([schemaVersion, order.supersededOperations], [previousVersion, undefined]);
+      assert.deepEqual([schemaVersion, order.supersededOperations], [previousVersion, superseded]);
     }
     f.journal = reopenJournal(path, options);
   };
@@ -126,7 +127,7 @@ test('a Fuse whose account height holds another deep block frees its lot and the
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(15, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 17);
+  assert.equal(readReconciliation(f.path).schemaVersion, 19);
 
   f.chain.height = block.momentumHeight + depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /missed delivery deadline/);
@@ -151,7 +152,7 @@ test('a Fuse whose account height holds another deep block frees its lot and the
     payloadSha256: signed.payloadSha256, momentumHeight: block.momentumHeight, observedHeight: f.chain.height,
     observedAnchorId: `fixture-anchor-${f.chain.height}`,
   });
-  f.reopen();
+  f.reopen(17, orderId, [record]);
   f.chain.height += 5;
   assert.deepEqual(f.supersede(order, 'Fuse', f.see(block)), record);
   assert.throws(() => f.supersede(order, 'Fuse', f.see({ ...block, id: 'fixture-other-block' })), /conflicts/);
@@ -183,7 +184,7 @@ test('a superseded cancellation starts again under a new identity and recovers t
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeCancelPublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(14, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 16);
+  assert.equal(readReconciliation(f.path).schemaVersion, 18);
   f.chain.height += depth;
   assert.equal(f.supersede(order, 'CancelFuse', f.see(block)).operationId, first);
   assert.equal(f.journal.readCancellation(orderId), null);
@@ -214,6 +215,7 @@ for (const [name, terms] of [['provider-receive', providerPolicy], ['receive', g
     assert.equal(f.supersede(order, 'Receive', f.see(foreign)).operationId, null);
     assert.equal(f.beginReceive(order, 'fixture-receive-a1', behind), null);
     assert.equal(f.beginReceive(order, 'fixture-receive-a1').executionAuthorized, true);
+    assert.equal(f.journal.checkReceiveSigningFrontier(order.orderId, f.view()), true);
     const next = f.extend('fixture-next-foreign-block');
     f.chain.height += depth;
     assert.equal(f.supersede(order, 'Receive', f.see(next)).operationId, 'fixture-receive-a1');
@@ -257,6 +259,31 @@ test('paired observers must agree on the superseding block at the current anchor
   assert.deepEqual(f.supersede(order, 'Fuse', agree()).observerIds, observerIds);
   assert.equal(f.journal.readOrder(order.orderId).inventory, 'released');
   assert.equal(f.journal.checkFuseSigningFrontier(order.orderId, original), false);
+});
+
+test('a superseded cancellation keeps its paired authorization as evidence and can be authorized again', (t) => {
+  const f = fixture(t, 'paired-cancel', { ...guardedPolicy, observationReaders: observerIds });
+  const agree = (operation, operationId, facts) => createSyntheticAgreementReader({
+    operation, readFixtureAnchor: f.view, readers: observerIds.map((id) => ({ id, read: () => ({ ...f.view(), ...facts }) })),
+  })(operationId);
+  const order = f.start('paired-cancel');
+  const { fuseId, beneficiary, terms } = order;
+  const { payloadSha256, accountFrontier } = f.publish('Fuse', order, { ...terms, beneficiary });
+  f.extend(fuseId);
+  const fusion = () => agree('Fuse', fuseId, {
+    payloadSha256, accountFrontier, contract: { method: 'Fuse', state: 'applied', fuseId },
+    entry: { id: fuseId, owner, beneficiary, allocationUnits: lot, eligibleHeight },
+  });
+  assert.equal(f.journal.observeDelivery({ ...terms, receiver, beneficiary, eligibleHeight }, fusion()).job, 'delivered');
+  f.chain.height = eligibleHeight;
+  const cancel = (cancelId) => f.journal.beginCancellation({ ...terms, receiver, cancelId, height: f.chain.height },
+    { ...f.guarded(), sourceObservation: fusion() }).executionAuthorized;
+  assert.equal(cancel('fixture-paired-first'), true);
+  const block = f.extend('fixture-foreign-block');
+  f.chain.height += depth;
+  const { authorization } = f.supersede(order, 'CancelFuse', agree('AccountBlock', block.id, { block }));
+  assert.deepEqual([authorization.operationId, authorization.height, authorization.observerIds], [fuseId, eligibleHeight, observerIds]);
+  assert.equal(cancel('fixture-paired-second'), true);
 });
 
 test('an operation without a recorded account frontier cannot be superseded', (t) => {

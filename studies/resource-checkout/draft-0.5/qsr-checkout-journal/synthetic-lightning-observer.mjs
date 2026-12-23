@@ -7,16 +7,12 @@ function recordedOutcome({ orderId, job, liability }) {
   throw new Error('The recorded settlement requires reconciliation');
 }
 
-// The invoice is paid, so an operator must reconcile it although the journal cannot accept its time.
-function timeConflict(orderId) {
-  return { status: 'invalid-observation', orderId, reason: 'settlement-time' };
-}
-
 /**
  * Connects an order to a trusted, synchronous reader of local invoice fixtures.
  * The reader receives the order's payment ID and creation time. The caller supplies
- * only an order ID. Neither this module nor the fixture contract verifies
- * evidence from a real payment provider.
+ * only an order ID, and an operator's timeApprovalId for a paid invoice that was
+ * reported with the reason settlement-time. Neither this module nor the fixture
+ * contract verifies evidence from a real payment provider.
  */
 export function createSyntheticLightningObserver({ journal, readFixtureInvoice, lndSecondPrecision = false }) {
   if (typeof journal?.readOrder !== 'function' ||
@@ -26,7 +22,7 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
   }
 
   return Object.freeze({
-    observeOrder(orderId) {
+    observeOrder(orderId, { timeApprovalId } = {}) {
       const order = journal.readOrder(orderId);
       if (!order) return { status: 'unknown-order', orderId };
       if (order.settledAt !== null) return recordedOutcome(order);
@@ -55,10 +51,10 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
         case 'unknown':
           return { status: 'unobserved', orderId };
         case 'settled':
-          if (!Number.isSafeInteger(paidMsat) || paidMsat < order.amountMsat || !Number.isSafeInteger(settledAt)) {
+          if (!Number.isSafeInteger(paidMsat) || paidMsat < order.amountMsat ||
+              !Number.isSafeInteger(settledAt) || settledAt < 0) {
             return { status: 'invalid-observation', orderId };
           }
-          if (settledAt < order.createdAt) return timeConflict(orderId);
           break;
         default:
           return { status: 'invalid-observation', orderId };
@@ -69,10 +65,11 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
       try {
         const accepted = journal.acceptSettlement({
           paymentId, network, receiver, amountMsat: paidMsat, settledAt,
-        }, { lndSecondPrecision });
+        }, { lndSecondPrecision, timeApprovalId });
         return recordedOutcome(accepted);
       } catch (error) {
-        if (error instanceof SettlementTimeError) return timeConflict(orderId);
+        // The invoice is paid, so an operator must decide although the journal cannot accept its time.
+        if (error instanceof SettlementTimeError) return { status: 'invalid-observation', orderId, reason: 'settlement-time' };
         throw error;
       }
     },
