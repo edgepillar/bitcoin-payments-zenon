@@ -72,10 +72,11 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Lightning checkout accounting | Twelve cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities and historical SQLite upgrade. |
 | Zenon Plasma controls | Eight cases cover price ceilings and recovery, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Journal guards | Five cases cover quote admission, single-use signing grants and payloads, reclaim eligibility, return identity reuse and observer agreement. |
+| Random journal histories | Five cases run 16 seeded histories that interleave orders with foreign account blocks, lost replies, clock jumps and reopens, with and without paired observers. After every step a small model checks payments, claims, refunds, lots and the account hold. Set `JOURNAL_HISTORY_OFFSET` to explore other seeds. |
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 37 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 42 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

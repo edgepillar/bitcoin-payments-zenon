@@ -1,5 +1,9 @@
 # Changelog
 
+## Draft 0.5.1 random journal histories
+
+- Check seeded random histories against a model of payments, claims, lots and the account hold, including the paired-observer recovery path that had no packaged coverage.
+
 ## Draft 0.5.1 current rules and economics
 
 - State what the released node charges for a receive and that Dynamic Plasma still has a placeholder spork identifier.

@@ -99,6 +99,10 @@
       "journal_guards": {
         "cases": 5,
         "file": "qsr-checkout-journal/journal-guards.test.mjs"
+      },
+      "journal_histories": {
+        "cases": 5,
+        "file": "qsr-checkout-journal/journal-histories.test.mjs"
       }
     },
     "manifest": "verify.py",
