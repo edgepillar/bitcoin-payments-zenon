@@ -6,14 +6,14 @@ import { fixtureCancelFuseProfile, fixtureProfile } from './fixture-profiles.mjs
 import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
 import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
 
-// Random histories interleave several orders with foreign account blocks, chain rollbacks, lost replies, clock jumps and
-// reopens on two replicas of one journal. After every step the journal must agree with a small model of what really
+// Random histories interleave several orders with foreign account blocks, chain rollbacks, lost replies, failed payouts,
+// clock jumps and reopens on two replicas of one journal. After every step the journal must agree with a small model of what really
 // happened. At the end every history must wind down to an idle account with all of its stock back.
 // Set JOURNAL_HISTORY_OFFSET to explore other seeds. A failure names its seed and last steps. The packaged offset is chosen
 // so that its 16 histories reach every kind of outcome. A change to the model may need another one.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-const packagedOffset = 192;
+const packagedOffset = 80;
 const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? packagedOffset);
 const steps = 80;
 const historiesPerProfile = 4;
@@ -400,6 +400,15 @@ function createHistory(path, seed, terms) {
       if (approved === null) return;
       assert.equal(approved.executionAuthorized, order.refunded === undefined);
       order.refunded ??= claim.amountMsat;
+      if (!journal.readCompensation(order.orderId).payoutReceiptId && chance(fault)) {
+        // The Lightning node gave up on this payout. Only a new approval may try again.
+        assert.equal(journal.observeCompensation(order.orderId, { ...claim, state: 'failed' }).failed, true);
+        assert.throws(() => journal.beginCompensation(claim, excess ? witness('AccountBlock', order.fuseId, facts(block)) : undefined),
+          /already in use/);
+        order.failedPayouts = [...(order.failedPayouts ?? []), claim.payoutId];
+        Object.assign(order, { approval: undefined, refunded: undefined, receiptId: undefined });
+        return;
+      }
       order.receiptId ??= id('receipt');
       if (chance(0.7)) journal.observeCompensation(order.orderId, { ...claim, state: 'confirmed', receiptId: order.receiptId });
     }),
@@ -548,6 +557,7 @@ test('the packaged histories reach every kind of claim, recovery and superseded 
   assert.deepEqual([...new Set(reached.flatMap(({ superseded }) => superseded))].sort(), ['CancelFuse', 'Fuse', 'Receive']);
   assert.ok(reached.some(({ foreignReceive, recovered }) => foreignReceive && recovered));
   assert.ok(reached.some(({ lagging, refunded }) => lagging && refunded));
+  assert.ok(reached.some(({ failedPayouts, refunded }) => failedPayouts && refunded));
   // Rollbacks moved a recorded Fuse, removed a delivered one and undid a recorded return.
   assert.ok(reached.some(({ moved }) => moved));
   assert.ok(delivered.some(({ superseded }) => superseded.includes('Fuse')));

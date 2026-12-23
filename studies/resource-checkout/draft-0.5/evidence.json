@@ -89,7 +89,7 @@
         "file": "qsr-checkout-profiles/lnd-lookup.test.mjs"
       },
       "lnd_checkout_core": {
-        "cases": 14,
+        "cases": 15,
         "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"
       },
       "zenon_plasma_controls": {

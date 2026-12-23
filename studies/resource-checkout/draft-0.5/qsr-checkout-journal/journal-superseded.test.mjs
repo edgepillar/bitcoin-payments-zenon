@@ -47,7 +47,8 @@ function fixture(t, name, terms) {
     if (previousVersion) {
       const legacy = new DatabaseSync(path);
       if (previousVersion < 16) legacy.exec('DROP TABLE superseded_operations;');
-      legacy.exec(`DROP TABLE settlement_approvals; DROP TABLE canceled_invoices; PRAGMA user_version = ${previousVersion};`);
+      legacy.exec(`DROP TABLE settlement_approvals; DROP TABLE canceled_invoices; DROP TABLE failed_payouts;
+        PRAGMA user_version = ${previousVersion};`);
       legacy.close();
       const { schemaVersion, order } = readReconciliation(path, { orderId });
       assert.deepEqual([schemaVersion, order.supersededOperations], [previousVersion, superseded]);
@@ -168,7 +169,7 @@ test('a Fuse whose account height holds another deep block frees its lot and the
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(15, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 21);
+  assert.equal(readReconciliation(f.path).schemaVersion, 23);
 
   f.chain.height = block.momentumHeight + depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /missed delivery deadline/);
@@ -223,7 +224,7 @@ test('a superseded cancellation starts again under a new identity and recovers t
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeCancelPublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(14, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 20);
+  assert.equal(readReconciliation(f.path).schemaVersion, 22);
   f.chain.height += depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /no open operation/);
   assert.equal(f.supersede(order, 'CancelFuse', f.see(block)).operationId, first);

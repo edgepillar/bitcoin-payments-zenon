@@ -11,8 +11,8 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-const schemaVersion = 20;
-const providerPlasmaSchemaVersion = 21;
+const schemaVersion = 22;
+const providerPlasmaSchemaVersion = 23;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
@@ -145,6 +145,16 @@ const canceledInvoiceSchema = `
   CREATE TABLE canceled_invoices (order_id TEXT PRIMARY KEY REFERENCES orders (id)) STRICT;
 `;
 
+const failedPayoutSchema = `
+  CREATE TABLE failed_payouts (
+    payout_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders (id),
+    approval_id TEXT NOT NULL UNIQUE,
+    destination TEXT NOT NULL,
+    amount_msat INTEGER NOT NULL CHECK (amount_msat > 0)
+  ) STRICT;
+`;
+
 const preparationSchema = ({ preparation, parent }) => `
   CREATE TABLE ${preparation} (
     order_id TEXT PRIMARY KEY REFERENCES ${parent} (order_id),
@@ -233,6 +243,7 @@ const schema = `
   ${supersededSchema}
   ${settlementApprovalSchema}
   ${canceledInvoiceSchema}
+  ${failedPayoutSchema}
 `;
 
 const orderColumns = `
@@ -321,6 +332,13 @@ function readSupersededOperations(db, orderId) {
       payload_sha256 AS payloadSha256, evidence
     FROM superseded_operations WHERE order_id = ? ORDER BY account_height
   `).all(orderId).map(({ evidence, ...row }) => ({ ...row, ...JSON.parse(evidence) }));
+}
+
+function readFailedPayouts(db, orderId) {
+  return db.prepare(`
+    SELECT approval_id AS approvalId, payout_id AS payoutId, destination, amount_msat AS amountMsat
+    FROM failed_payouts WHERE order_id = ? ORDER BY rowid
+  `).all(orderId).map((row) => ({ ...row }));
 }
 
 function payoutTable(order) {
@@ -501,7 +519,7 @@ function upgradeJournal(db) {
   }
   if (version < 16) db.exec(supersededSchema);
   if (version < 18) db.exec(settlementApprovalSchema);
-  if (version < schemaVersion) {
+  if (version < 20) {
     // A CHECK cannot be changed in place, so the claims and their payouts move to new tables.
     db.exec(`
       ALTER TABLE compensations RENAME TO old_compensations;
@@ -513,6 +531,11 @@ function upgradeJournal(db) {
       DROP TABLE old_compensations;
       DROP TABLE old_liabilities;
       ${canceledInvoiceSchema}
+    `);
+  }
+  if (version < schemaVersion) {
+    db.exec(`
+      ${failedPayoutSchema}
       PRAGMA user_version = ${accountsProviderPlasma(version) ? providerPlasmaSchemaVersion : schemaVersion};
     `);
   }
@@ -983,6 +1006,8 @@ class Journal {
       UNION ALL
       SELECT 1 FROM shortfall_compensations WHERE approval_id = :id OR payout_id = :id OR receipt_id = :id
       UNION ALL
+      SELECT 1 FROM failed_payouts WHERE approval_id = :id OR payout_id = :id
+      UNION ALL
       SELECT 1 FROM settlement_approvals WHERE approval_id = :id
       LIMIT 1
     `).get({ ':id': id }));
@@ -1031,23 +1056,46 @@ class Journal {
     });
   }
 
+  /**
+   * Record the outcome of an approved payout. A confirmed one closes the claim. One that failed for good opens the claim
+   * for a new approval. Any other observation leaves the payout open.
+   */
   observeCompensation(orderId, observation) {
     return this.#write(() => {
       const order = this.#order(orderId);
+      const { state, receiptId, payoutId } = observation ?? {};
+      const table = payoutTable(order);
+      const matches = (payout, amountMsat) => observation?.network === fixtureProfile.network &&
+        observation.provider === fixtureProfile.receiver && observation.orderId === orderId &&
+        observation.paymentId === order.paymentId && observation.amountMsat === amountMsat &&
+        payoutId === payout.payoutId && observation.destination === payout.destination &&
+        (state === 'failed' || (state === 'confirmed' && isFixtureId(receiptId) && receiptId !== payoutId));
+      const failed = readFailedPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
+      if (failed) {
+        const { amountMsat, ...payout } = failed;
+        if (state !== 'confirmed' || !matches(payout, amountMsat)) return { ...payout, payoutReceiptId: null, failed: true };
+        // The payout was sent again although it had been recorded as failed. Money that was paid closes the claim.
+        requireCondition(this.readCompensation(orderId) === null && amountMsat === owedMsat(order),
+          'a failed payout was confirmed beside another approval or claim');
+        this.#db.prepare(`INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`)
+          .run(orderId, payout.approvalId, payoutId, payout.destination);
+        this.#db.prepare('DELETE FROM failed_payouts WHERE payout_id = ?').run(payoutId);
+      }
       const intent = this.readCompensation(orderId);
       requireCondition(intent !== null, 'no authorized compensation to reconcile');
-      if (observation?.state !== 'confirmed' || observation.network !== fixtureProfile.network ||
-          observation.provider !== fixtureProfile.receiver || observation.orderId !== orderId ||
-          observation.paymentId !== order.paymentId || observation.amountMsat !== owedMsat(order) ||
-          observation.payoutId !== intent.payoutId || observation.destination !== intent.destination ||
-          !isFixtureId(observation.receiptId) || observation.receiptId === intent.payoutId) {
-        return intent;
+      const amountMsat = failed?.amountMsat ?? owedMsat(order);
+      if (!matches(intent, amountMsat)) return intent;
+      if (state === 'failed') {
+        requireCondition(intent.payoutReceiptId === null, 'a confirmed payout cannot fail');
+        this.#db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
+        this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?)')
+          .run(payoutId, orderId, intent.approvalId, intent.destination, amountMsat);
+        return { ...intent, failed: true };
       }
       if (intent.payoutReceiptId !== null) {
         requireCondition(intent.payoutReceiptId === observation.receiptId, 'payout receipt conflicts with the stored observation');
         return intent;
       }
-      const table = payoutTable(order);
       requireCondition(!this.#decisionIdentityUsed(observation.receiptId), 'compensation receipt already in use');
       this.#db.prepare(`UPDATE ${table} SET receipt_id = ? WHERE order_id = ?`).run(observation.receiptId, orderId);
       return { ...intent, payoutReceiptId: observation.receiptId };
@@ -1812,6 +1860,8 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
       if (approval) order.timeApprovalId = approval.approval_id;
       const superseded = version >= 16 ? readSupersededOperations(db, id) : [];
       if (superseded.length > 0) order.supersededOperations = superseded;
+      const failedPayouts = version >= 22 ? readFailedPayouts(db, id) : [];
+      if (failedPayouts.length > 0) order.failedPayouts = failedPayouts;
       if (order.buyerReceiveTask) {
         const receipt = readBuyerReceiveReceipt(db, id);
         if (receipt) order.buyerReceiveReceipt = receipt;

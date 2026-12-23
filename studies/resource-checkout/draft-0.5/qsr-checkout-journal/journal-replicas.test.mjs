@@ -69,6 +69,7 @@ if (!isMainThread) {
     // The replicas open a journal that an earlier version wrote, while another writer holds it.
     const writer = new DatabaseSync(path);
     writer.exec(`PRAGMA busy_timeout = 5000; DROP TABLE settlement_approvals; DROP TABLE canceled_invoices;
+      DROP TABLE failed_payouts;
       PRAGMA user_version = 17; BEGIN EXCLUSIVE;`);
 
     const threads = Array.from({ length: replicas }, () => new Worker(new URL(import.meta.url), { workerData: { path, shared } }));
@@ -84,7 +85,7 @@ if (!isMainThread) {
     writer.exec('COMMIT;');
     writer.close();
     assert.deepEqual(await opened, Array(replicas).fill({ value: 'open' }));
-    assert.equal(readReconciliation(path).schemaVersion, 21);
+    assert.equal(readReconciliation(path).schemaVersion, 23);
     const race = (request) => {
       turn += 1;
       const replies = answers();

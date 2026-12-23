@@ -1,5 +1,9 @@
 # Changelog
 
+## Draft 0.5.1 failed payouts
+
+- Record a refund that failed for good and open its claim for one new approval. Until now a refund without a route or with an expired invoice could never be completed. Journals upgrade to v22 and v23 to keep the failed payouts.
+
 ## Draft 0.5.1 remaining dead ends
 
 - Close a CancelFuse that the contract rejected and start it again. Until now it held the provider account for good.

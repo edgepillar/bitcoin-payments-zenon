@@ -361,6 +361,54 @@ test('compensation rejects conflicting intent, conflicting receipt and cross-ord
   assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '12000' });
 });
 
+test('a payout that failed for good opens its claim for one new approval', (t) => {
+  const f = checkout(t, 'failed');
+  const order = f.quote('failed');
+  const other = f.quote('failed-other');
+  const { orderId } = order;
+  f.journal.acceptSettlement(settle(order, 12_000));
+  f.journal.acceptSettlement(settle(other, 12_000));
+  const first = approval(order, 'overpaid', 12_000);
+  const observed = (intent, state, fields) => f.journal.observeCompensation(intent.orderId, { ...intent, state, ...fields });
+  const second = { ...first, approvalId: 'fixture-second-approval', payoutId: 'fixture-second-payout', destination: 'fixture-second-invoice' };
+  assert.equal(f.journal.beginCompensation(first).executionAuthorized, true);
+  for (const [state, fields] of [['in-flight'], ['failed', { amountMsat: 11_999 }], ['failed', { payoutId: second.payoutId }]]) {
+    assert.deepEqual([observed(first, state, fields).payoutId, f.journal.readCompensation(orderId).payoutId], [first.payoutId, first.payoutId]);
+  }
+  assert.throws(() => f.journal.beginCompensation(second), /conflicts with the original payout/);
+
+  const failure = observed(first, 'failed');
+  assert.deepEqual([failure.failed, f.journal.readCompensation(orderId)], [true, null]);
+  f.reopen();
+  assert.deepEqual(observed(first, 'failed'), failure);
+  const { order: record, pending } = readReconciliation(f.path, { orderId, includePending: true });
+  assert.deepEqual(pending.map(({ stage }) => stage), ['payment-liability', 'payment-liability']);
+  const { approvalId, payoutId, destination } = first;
+  assert.deepEqual(record.failedPayouts, [{ approvalId, payoutId, destination, amountMsat: 12_000 }]);
+  // Neither the failed payout nor its approval can be used again, not even for another order.
+  assert.throws(() => f.journal.beginCompensation(first), /already in use/);
+  for (const fields of [{ payoutId }, { approvalId }]) {
+    assert.throws(() => f.journal.beginCompensation({ ...approval(other, 'overpaid', 12_000), ...fields }), /already in use/);
+  }
+  assert.equal(f.journal.beginCompensation(second).executionAuthorized, true);
+  assert.throws(() => observed(first, 'confirmed', { receiptId: 'fixture-first-receipt' }), /beside another approval/);
+  assert.equal(observed(second, 'confirmed', { receiptId: 'fixture-second-receipt' }).payoutReceiptId, 'fixture-second-receipt');
+  assert.throws(() => observed(second, 'failed'), /confirmed payout cannot fail/);
+  assert.deepEqual(readReconciliation(f.path).compensationPaid, { count: 1, amountMsat: '12000' });
+
+  // A payout that was paid although it had been recorded as failed closes the claim instead of a second payment.
+  const late = approval(other, 'overpaid', 12_000);
+  f.journal.beginCompensation(late);
+  observed(late, 'failed');
+  assert.equal(observed(late, 'confirmed', { receiptId: 'fixture-late-receipt', amountMsat: 1 }).failed, true);
+  for (const attempt of ['first', 'repeated']) {
+    assert.equal(observed(late, 'confirmed', { receiptId: 'fixture-late-receipt' }).payoutReceiptId, 'fixture-late-receipt', attempt);
+  }
+  assert.equal(readReconciliation(f.path, { orderId: other.orderId }).order.failedPayouts, undefined);
+  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 0, amountMsat: '0' });
+  assert.throws(() => f.journal.beginCompensation({ ...second, ...late, payoutId: 'fixture-third-payout' }), /conflicts with the original payout/);
+});
+
 test('v12 upgrade preserves historical principal and does not invent a delivery deadline', (t) => {
   const f = checkout(t, 'upgrade');
   const ready = f.quote('upgrade-ready');
@@ -382,6 +430,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       DROP TABLE superseded_operations;
       DROP TABLE settlement_approvals;
       DROP TABLE canceled_invoices;
+      DROP TABLE failed_payouts;
       PRAGMA user_version = 12;
     `);
   } finally {
@@ -390,7 +439,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 20);
+  assert.equal(report.schemaVersion, 22);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);
@@ -429,6 +478,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
       DROP TABLE new_compensations;
       DROP TABLE new_liabilities;
       DROP TABLE canceled_invoices;
+      DROP TABLE failed_payouts;
       PRAGMA user_version = 18;
     `);
   } finally {
@@ -438,7 +488,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
   assert.equal(readReconciliation(f.path).schemaVersion, 18);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 20);
+  assert.equal(readReconciliation(f.path).schemaVersion, 22);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   assert.equal(f.journal.beginCompensation(intent).executionAuthorized, false);
   assert.equal(f.journal.acceptSettlement({ ...settle(partial, 1), partial: true }).liability, 'underpaid');
