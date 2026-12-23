@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createLndFixtureObserver, lndFixturePaymentId } from '../qsr-checkout-profiles/lnd-lookup.mjs';
 import { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile } from './fixture-profiles.mjs';
 import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
+import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-plasma.mjs';
 import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
 
 const scratch = process.env.SPV_TASK_SCRATCH;
@@ -246,6 +247,20 @@ test('price ceiling fails closed when task pricing is missing and rechecks its c
   assert.equal(f.journal.readOrder(order.orderId).inventory, 'committed');
   price = 1_000;
   assert.equal(f.journal.beginFulfillment(order.orderId, 'fixture-price-allowed').executionAuthorized, true);
+});
+
+test('a task price rounds up, and a lot counts only from the fusion minimum up to the effective cap', () => {
+  const price = (fields) => normalizeFixtureTaskPrice({
+    ...pricedAnchor(10, 1_001, 'fixture-frontier', 5), taskId: 'fixture-task', beneficiary: 'fixture-buyer',
+    basePlasma: 21_001, fusedUnits: 0, availablePlasma: 0, requiredFusedPlasma: 21_023, ...fields,
+  });
+  assert.equal(price({}).requiredFusedPlasma, 21_023);
+  assert.equal(price({ requiredFusedPlasma: 21_022 }), null);
+  const small = price({ basePlasma: 1, requiredFusedPlasma: 2 });
+  assert.deepEqual([9, 10].map((units) => taskPriceFitsLot(small, units)), [false, true]);
+  const nearCap = price({ fusedUnits: 100_000_000 - 1, availablePlasma: 18_923 });
+  assert.equal(taskPriceFitsLot(nearCap, 12), true);
+  assert.equal(taskPriceFitsLot({ ...nearCap, availablePlasma: 18_922 }, 12), false);
 });
 
 test('settled LND replay reports the shortfall, keeps its lot committed and frees the account', (t) => {

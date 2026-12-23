@@ -39,6 +39,7 @@ jobs:
           node --no-experimental-sqlite --test --test-reporter=tap \
             "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-discovery-intake.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/qsr-exposure.test.mjs" 2>&1 |
+            tee "$RUNNER_TEMP/discovery.tap" |
             awk '{print} /^(# )?\(node:[0-9]+\) / {warned = 1} END {exit warned ? 1 : 0}'
 
       - name: Check both pinned discovery offers
@@ -90,9 +91,22 @@ jobs:
             "$STUDY_DIRECTORY/qsr-checkout-journal/journal-superseded.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/journal-replicas.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/journal-histories.test.mjs" 2>&1 |
+            tee "$RUNNER_TEMP/sqlite.tap" |
             awk '
               /^(# )?\(node:[0-9]+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time$/ {next}
               {print}
               /^(# )?\(node:[0-9]+\) / {warned = 1}
               END {exit warned ? 1 : 0}
             '
+
+      # Node skips a listed test file that does not exist as long as another one does.
+      - name: Check that every packaged case ran
+        run: |
+          passed="$(cat "$RUNNER_TEMP/discovery.tap" "$RUNNER_TEMP/sqlite.tap" |
+            awk '/^# pass [0-9]+$/ {sum += $3} END {print sum + 0}')"
+          recorded="$(node -p '
+            const evidence = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            Object.values(evidence.packaged_checks.ci_suites).reduce((sum, { cases }) => sum + cases, 0);
+          ' "$STUDY_DIRECTORY/evidence.json")"
+          echo "$passed of $recorded packaged cases passed"
+          test "$passed" -eq "$recorded"

@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 import { isFixtureId } from './fixture-profiles.mjs';
-import { readTrace } from './qsr-exposure.mjs';
+import { readTrace, startedDirectly } from './qsr-exposure.mjs';
 
 const customerLimit = 10;
 const providerLimit = 3;
@@ -44,8 +43,10 @@ function claimInterview(id, seen) {
 function customerEvidence(rows, offerPin) {
   const seen = new Set();
   const counts = {
-    interviews: rows.length, priorTask: 0, adequateExistingRoute: 0, adequateFreeRoute: 0, unresolvedExistingRoutes: 0,
-    exactOfferShown: 0, otherOfferShown: 0, declinedExactOffer: 0, affirmativeExactOffer: 0,
+    interviews: rows.length, priorTask: 0, absentPriorTask: 0, unknownPriorTask: 0,
+    adequateExistingRoute: 0, adequateFreeRoute: 0, unresolvedExistingRoutes: 0,
+    exactOfferShown: 0, otherOfferShown: 0, offerNotShown: 0,
+    declinedExactOffer: 0, undecidedExactOffer: 0, affirmativeExactOffer: 0,
     unresolvedAlternativesAmongAffirmative: 0, subsidizedUnmetIntent: 0, unmetNeedAtExactPrice: 0,
     unmetNeedFundingIntent: { 'existing-btc': 0, 'fiat-conversion': 0, unknown: 0 },
   };
@@ -69,13 +70,16 @@ function customerEvidence(rows, offerPin) {
       if (adequate) counts.adequateExistingRoute += 1;
       if (routes.sponsorship === 'adequate' || routes.deviceProofOfWork === 'adequate') counts.adequateFreeRoute += 1;
       if (unresolved) counts.unresolvedExistingRoutes += 1;
+    } else {
+      counts[priorTask === 'absent' ? 'absentPriorTask' : 'unknownPriorTask'] += 1;
     }
     if (offerSha256 !== offerPin) {
-      if (offerSha256 !== null) counts.otherOfferShown += 1;
+      counts[offerSha256 === null ? 'offerNotShown' : 'otherOfferShown'] += 1;
       continue;
     }
     counts.exactOfferShown += 1;
     if (choice === 'declined') counts.declinedExactOffer += 1;
+    if (choice === 'undecided') counts.undecidedExactOffer += 1;
     if (choice !== 'would-pay') continue;
     counts.affirmativeExactOffer += 1;
     if (priorTask !== 'present' || adequate) continue;
@@ -94,9 +98,10 @@ function customerEvidence(rows, offerPin) {
 function providerEvidence(rows, offerPin, requiredAtoms) {
   const interviews = new Set();
   const operators = new Set();
-  let exactOfferResponses = 0;
-  let supportedProposals = 0;
-  let independenceUnresolved = 0;
+  const counts = {
+    interviews: rows.length, exactOfferResponses: 0, otherOfferResponses: 0, offerNotShown: 0,
+    declinedExactOffer: 0, unresolvedExactOffer: 0, insufficientInventory: 0, supportedProposals: 0, independenceUnresolved: 0,
+  };
   for (const row of rows) {
     require(hasFields(row, ['interviewId', 'operatorAlias', 'offerSha256', 'terms', 'availableAtoms']),
       'Expected a normalized provider interview');
@@ -106,17 +111,25 @@ function providerEvidence(rows, offerPin, requiredAtoms) {
       (offerSha256 === null || isDigest(offerSha256)) && ['deliverable', 'declined', 'unknown'].includes(terms) &&
       (availableAtoms === null || (typeof availableAtoms === 'string' && /^(0|[1-9][0-9]*)$/.test(availableAtoms))),
     'Invalid provider control, offer, terms or inventory');
-    if (offerSha256 !== offerPin) continue;
-    exactOfferResponses += 1;
-    if (terms !== 'deliverable' || availableAtoms === null || BigInt(availableAtoms) < requiredAtoms) continue;
-    supportedProposals += 1;
-    if (operatorAlias === null) independenceUnresolved += 1;
-    else operators.add(operatorAlias);
+    require(offerSha256 !== null || terms === 'unknown', 'Provider terms require the offer that was shown');
+    if (offerSha256 !== offerPin) {
+      counts[offerSha256 === null ? 'offerNotShown' : 'otherOfferResponses'] += 1;
+      continue;
+    }
+    counts.exactOfferResponses += 1;
+    if (terms === 'declined') {
+      counts.declinedExactOffer += 1;
+    } else if (terms === 'unknown' || availableAtoms === null) {
+      counts.unresolvedExactOffer += 1;
+    } else if (BigInt(availableAtoms) < requiredAtoms) {
+      counts.insufficientInventory += 1;
+    } else {
+      counts.supportedProposals += 1;
+      if (operatorAlias === null) counts.independenceUnresolved += 1;
+      else operators.add(operatorAlias);
+    }
   }
-  return {
-    interviews: rows.length, exactOfferResponses, supportedProposals, independenceUnresolved,
-    reportedIndependentOperatorsAtExactTerms: operators.size,
-  };
+  return { ...counts, reportedIndependentOperatorsAtExactTerms: operators.size };
 }
 
 /** Tally one bounded discovery cohort using an exact offer and recorded interview outcomes. */
@@ -138,7 +151,7 @@ export function summarizeDiscovery(input) {
   };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (startedDirectly(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
     const pin = args.length === 1 && args[0] === '--pin-offer';

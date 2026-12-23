@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isFixtureId } from './fixture-profiles.mjs';
 
@@ -119,7 +120,16 @@ export async function readTrace() {
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+/** Tell whether a module was started from the command line, also when its path contains a symbolic link. */
+export function startedDirectly(moduleUrl) {
+  try {
+    return pathToFileURL(realpathSync(process.argv[1])).href === moduleUrl;
+  } catch {
+    return false;
+  }
+}
+
+if (startedDirectly(import.meta.url)) {
   try {
     const [cutoff, ...extra] = process.argv.slice(2);
     requireCondition(typeof cutoff === 'string' && /^(0|[1-9][0-9]*)$/.test(cutoff) &&

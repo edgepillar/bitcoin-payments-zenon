@@ -30,6 +30,7 @@ test('unresolved exposure is bounded by the last available observation at the cu
   assert.equal(report.exposureLowerBoundUnitTicks, '48');
   assert.equal(report.unresolvedReturns, 1);
   assert.equal(summarizeExposure(trace(debit, unavailable), 100).unresolvedLowerBoundUnitTicks, '48');
+  assert.deepEqual([5, 6].map((cutoff) => summarizeExposure(trace(debit), cutoff).debits), [0, 1]);
 });
 
 test('journal release measures the separate hold after spendability', () => {

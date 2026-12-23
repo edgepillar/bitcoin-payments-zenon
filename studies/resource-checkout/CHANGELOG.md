@@ -1,5 +1,12 @@
 # Changelog
 
+## Draft 0.5.1 discovery counts and CI
+
+- Report absent and unknown tasks, undecided answers, offers that were not shown and the reasons why a provider did not count. Two cohorts without evidence and with negative answers used to give the same report.
+- Refuse provider terms without the offer that was shown.
+- Run both command line tools when their path contains a symbolic link. They used to exit successfully without doing anything.
+- Fail CI when fewer cases pass than the evidence record names, and list the workflow and the license in the manifest.
+
 ## Draft 0.5.1 collected Lightning amounts
 
 - Count only the HTLCs that LND reports as settled. Since v0.22.0-beta an invoice can end as canceled while the node keeps part of the payment. Until now nothing recorded that money.

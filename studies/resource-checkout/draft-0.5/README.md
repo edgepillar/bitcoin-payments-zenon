@@ -120,7 +120,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Exposure | Five cases with SQLite disabled cover verified duration, unresolved lower bounds, journal release, invalid traces and CLI refusal. |
 | LND lookup | Seven cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen, first observation at expiry, unpaid, pending and canceled invoices, pending duplicates, and canceled invoices that kept part or all of the price. |
 | Lightning checkout accounting | Fourteen cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, approved time conflicts, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities and SQLite upgrades from v12 and v18. |
-| Zenon Plasma controls | Eight cases cover price ceilings and recovery, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
+| Zenon Plasma controls | Nine cases cover price ceilings and recovery, task price rounding and lot limits, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Journal guards | Five cases cover quote admission, single-use signing grants and payloads, reclaim eligibility, return identity reuse and observer agreement. |
 | Superseded operations and rollbacks | Fourteen cases cover the required depth and account height, paired observers, retained claims, restarted cancellations and receives, adopted receives, and upgrades from v14, v15 and v17. They also cover a Fuse that moves or disappears after its delivery, a return that is undone, an excess that waits for a final Fuse, and a lagging account frontier. |
 | Concurrent replicas | One case lets three worker threads request the same quote, settlement, Fuse, signing grant, publication, timeout and refund at the same moment. Exactly one may win each authority. The threads also open and upgrade an older journal while another writer holds it. |
@@ -128,7 +128,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 64 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 65 Node cases on pushes and pull requests. A last step compares the number of passed cases with the [recorded count](evidence.json), so a suite cannot drop out unnoticed. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |
@@ -140,7 +140,7 @@ The [machine-readable evidence](evidence.json) identifies the earlier recorded c
 
 ## Verify the snapshot
 
-From the repository root, run the included [Python verifier](verify.py). It checks file sizes and SHA-256 hashes against the core study and fixture manifests. It also checks the fixed offer, CI suite membership, and consistency between the recorded Go and SQLite inputs, including the shared input of the earlier recovery runs. The fixture checks cover the three signed Plasma charges, the one-unit-short refusals and the QSR inventory hold. The runtime reproduction commands are in the preceding section.
+From the repository root, run the included [Python verifier](verify.py). It checks file sizes and SHA-256 hashes against the core study and fixture manifests. It also checks the fixed offer, that every packaged test file belongs to a CI suite, and consistency between the recorded Go and SQLite inputs, including the shared input of the earlier recovery runs. The fixture checks cover the three signed Plasma charges, the one-unit-short refusals and the QSR inventory hold. The runtime reproduction commands are in the preceding section.
 
 ```sh
 python3 -B studies/resource-checkout/draft-0.5/verify.py

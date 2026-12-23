@@ -16,6 +16,7 @@ CORE_MANIFEST = str(CORE_STUDY / "evidence/draft-manifest.json")
 MANIFEST = str(STUDY / "manifest.json")
 EVIDENCE = str(STUDY / "evidence.json")
 FIXTURE = str(STUDY / "fixtures/provider-vm.json")
+WORKFLOW = ".github/workflows/verify.yml"
 OFFER = "draft-0.5-discovery-offer.md"
 MAX_FILE_BYTES = 1024 * 1024
 MAX_GO_OUTPUT_BYTES = 8 * MAX_FILE_BYTES
@@ -86,7 +87,7 @@ def verify_files(read_file, study_paths):
     require(manifest["schema"] == 1, "Unsupported fixture manifest schema")
     for field in ("base_commit", "base_tree"):
         require(is_digest(manifest[field], 40), "Invalid manifest " + field)
-    expected = {"README.md", *study_paths} - {MANIFEST}
+    expected = {"README.md", "LICENSE", WORKFLOW, *study_paths} - {MANIFEST}
     return manifest, verify_entries(read_file, manifest["files"], expected)
 
 
@@ -227,6 +228,7 @@ def verify_fixture(manifest, data):
         "Unexpected evidence snapshot",
     )
     go_vm, replay = (evidence[key] for key in ("go_vm", "linked_sqlite"))
+    require(evidence["packaged_checks"]["workflow"] == WORKFLOW, "Unexpected CI workflow")
     suites = evidence["packaged_checks"]["ci_suites"]
     suite_files = set()
     require(isinstance(suites, dict) and suites, "Expected packaged CI suites")
@@ -237,6 +239,8 @@ def verify_fixture(manifest, data):
                 and type(suite["cases"]) is int and suite["cases"] > 0,
                 "CI suite must name a unique manifest test file and a positive case count")
         suite_files.add(name)
+    require({str(STUDY / name) for name in suite_files} == {path for path in data if path.endswith(".test.mjs")},
+            "Every packaged test file must belong to a CI suite")
     fixture_bytes = canonical_json(fixture)
     require(
         sha256(fixture_bytes) == go_vm["canonical_fixture_sha256"]
