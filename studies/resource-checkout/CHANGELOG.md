@@ -1,5 +1,11 @@
 # Changelog
 
+## Draft 0.5.1 reasons for refusals
+
+- Name the reason when a Fuse, CancelFuse or receive cannot start. A receive used to return nothing, and a block with an outdated Plasma price was reported as a held account, so an operator could wait for something that never came.
+- Let facts that show an open refund undo another wallet's receive after it counted as final. Such a lot stayed free although its QSR was not back. Facts from a node that lags behind the recorded receive no longer count.
+- Document the next step for every reason, the fields of a shortfall claim, and what to check after an upgrade.
+
 ## Draft 0.5.1 small gaps in the tools
 
 - Refuse a packaged test file without any test. Node counts such a file as one passing case, so two suites could have lost their only test unnoticed.

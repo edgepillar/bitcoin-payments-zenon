@@ -142,7 +142,7 @@ test('a Fuse block that was never cleared for signing can be replaced when the p
     assert.deepEqual(begin(second, 1_050, replaces), { orderId, fuseId: first, executionAuthorized: false, status: 'unresolved' });
   }
   assert.equal(begin(first, 1_050, first).executionAuthorized, false);
-  assert.equal(begin(second, 1_049, first).status, 'account-held');
+  assert.equal(begin(second, 1_049, first).status, 'plasma-unavailable');
   assert.equal(f.journal.readOrder(orderId).job, 'ready');
 
   // A foreign block takes the account height. The next Fuse follows it and can still arrive in time.
@@ -152,7 +152,7 @@ test('a Fuse block that was never cleared for signing can be replaced when the p
   assert.equal(f.journal.readFusePreparation(orderId).publicationState, 'conflicted');
   // The charge of the planned price has to be covered, not only the one of the current price.
   f.view.availablePlasma = 57_749;
-  assert.equal(begin(third, 1_100, second).status, 'account-held');
+  assert.equal(begin(third, 1_100, second).status, 'plasma-unavailable');
   f.view.availablePlasma = 57_750;
   assert.equal(begin(third, 1_100).executionAuthorized, true);
   assert.deepEqual([sign(second), sign(third)], [false, true]);
@@ -167,7 +167,7 @@ test('a block is not replaced after the deadline, without recorded grants or for
   const f = fixture(t, 'kept', { ...providerPolicy, maxFusionPrice: 1_100 });
   const { orderId, deliveryDeadlineAt } = f.buy('kept');
   const begin = (journal, id, fuseId, options) => journal.beginFulfillment(id, fuseId, { ...f.guarded(), ...options });
-  assert.equal(begin(f.journal, orderId, 'fixture-costly-block', { plasmaPrice: 1_101 }).status, 'account-held');
+  assert.equal(begin(f.journal, orderId, 'fixture-costly-block', { plasmaPrice: 1_101 }).status, 'plasma-unavailable');
   assert.equal(begin(f.journal, orderId, 'fixture-kept-block').executionAuthorized, true);
   // An operation from before v24 has no planned price. It is not signed, but its block can be replaced.
   const legacy = new DatabaseSync(f.path);

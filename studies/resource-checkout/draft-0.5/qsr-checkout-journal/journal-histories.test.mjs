@@ -329,12 +329,18 @@ function createHistory(path, seed, terms) {
     const fields = { ...order.cancelTerms, returnId: order.returnId, receiveId, cancelHeight: order.cancelHeight };
     const started = journal.beginReturnReceive({ ...fields, receiver }, cancellation(order), view(),
       { plasmaPrice, replaces: order.receiveId });
+    // Every refusal names the reason that the model sees as well.
+    if (started.frontierUnobserved) refusedFrontier();
+    if (started.heightTaken) assert.ok(movedPast === undefined && blocks.has(order.cancelSlot + 1), 'the height behind a cancellation is free');
+    if (started.accountHeld) assert.ok(uncertain() > 0, 'a free account refused work');
+    if (started.refundReplaced) assert.ok(order.receiveId, 'no receive of an older refund is recorded');
+    assert.ok(!started.plasmaUnavailable && !started.observationUnverified, 'a current observation was refused');
     const given = order.receiveId !== undefined && journal.readReturnReceive(order.orderId)?.receiveId !== order.receiveId;
     if (given) {
       assert.ok(terms.requireProviderPlasma && unsigned(order), 'a signed receive was given up');
       order.receiveId = undefined;
     }
-    if (!started?.executionAuthorized) return;
+    if (!started.executionAuthorized) return;
     assert.ok(chain.frontierId === order.cancelId || chain.frontierHeight >= movedPast);
     // An own receive replaces the receive of another wallet that a rollback removed.
     Object.assign(order, { receiveId, receiveSlot: chain.frontierHeight + 1, receive: undefined, returned: undefined });

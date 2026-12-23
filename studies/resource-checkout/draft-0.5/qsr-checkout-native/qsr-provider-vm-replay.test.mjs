@@ -86,7 +86,7 @@ test('native provider observations gate the original paid work and expose an int
   settle(journal, first);
   assert.equal(journal.beginFulfillment(first.orderId, native.fuseId, {
     requiresPreparedPayload: true, accountFrontier: view, plasmaPrice: view.nextFusionPrice,
-  }).status, 'account-held');
+  }).status, 'plasma-unavailable');
   assert.equal(journal.readOrder(first.orderId).job, 'ready');
   assert.equal(journal.readFusePreparation(first.orderId), null);
   journal.close();
@@ -119,7 +119,7 @@ test('native provider observations gate the original paid work and expose an int
     requiresPreparedPayload: true, accountFrontier: view, sourceObservation: view, plasmaPrice: view.nextFusionPrice,
   });
   view = cancel.exhausted;
-  assert.equal(authorizeCancel().accountHeld, true);
+  assert.equal(authorizeCancel().plasmaUnavailable, true);
   assert.equal(writer.readCancellation(first.orderId), null);
   view = cancel.resumed;
   assert.equal(authorizeCancel().executionAuthorized, true);
@@ -145,7 +145,7 @@ test('native provider observations gate the original paid work and expose an int
   const evidence = {
     ...view, payloadSha256: cancelEnvelope.payloadSha256, accountFrontier: cancelEnvelope.accountFrontier,
   };
-  assert.equal(recovery.beginReturnReceive(returnTerms, evidence, view), null);
+  assert.equal(recovery.beginReturnReceive(returnTerms, evidence, view).heightTaken, true);
   assert.equal(recovery.readReturnReceive(first.orderId), null);
   assert.equal(recovery.observeReclaim({
     ...returnTerms, ...evidence, kind: 'spendable-return', receiveHeight: native.spendableHeight,

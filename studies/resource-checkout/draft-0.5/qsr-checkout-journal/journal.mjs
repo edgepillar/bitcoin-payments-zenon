@@ -1198,7 +1198,7 @@ class Journal {
       const plan = this.#policy.requireProviderPlasma ?
         this.#providerOperationPlasma(fusePublication, frontier, this.#plannedPrice(plasmaPrice), { protectEligibleReturns: true }) :
         undefined;
-      if (plan === null) return { orderId, fuseId: null, executionAuthorized: false, status: 'account-held' };
+      if (plan === null) return { orderId, fuseId: null, executionAuthorized: false, status: 'plasma-unavailable' };
       this.#requireNewOperation(proposedFuseId);
       this.#db.prepare("UPDATE jobs SET status = 'unresolved', fuse_id = ? WHERE order_id = ?")
         .run(proposedFuseId, orderId);
@@ -1441,7 +1441,8 @@ class Journal {
     const { facts, agreement } = this.#verifiedFacts(sourceObservation, 'Fuse', fuseId, projectFixtureFusion);
     requireCondition(order.inventory === 'committed' && this.readCancellation(orderId) === null &&
       matchingEligibilityHeight(facts, { ...fixtureFuseProfile, fuseId, beneficiary, allocationUnits }) === eligibleHeight &&
-      matchesPublishedPreparation(this.readFusePreparation(orderId), facts), 'delivery conflicts with the stored observation');
+      matchesPublishedPreparation(this.readFusePreparation(orderId), facts),
+    'delivery conflicts with the stored observation, and no contract facts prove the new height');
     const table = order.job === 'delivered' ? 'jobs' : 'delivery_shortfalls';
     this.#db.prepare(`UPDATE ${table} SET eligible_height = ? WHERE order_id = ?`).run(eligibleHeight, orderId);
     this.#forgetObservationAgreement(orderId, 'fuse-observed');
@@ -1518,23 +1519,16 @@ class Journal {
       }
       requireCondition(order.inventory === 'committed' && height >= terms.earliestHeight,
         'fusion is not eligible for cancellation');
-      if (this.#providerAccountHeld()) {
-        return { cancelId: null, executionAuthorized: false, inventory: order.inventory, accountHeld: true };
-      }
+      const refuse = (reason) => ({ cancelId: null, executionAuthorized: false, inventory: order.inventory, [reason]: true });
+      if (this.#providerAccountHeld()) return refuse('accountHeld');
       const frontier = this.#policy.requireCancelFrontier ? this.#currentFrontier(accountFrontier) : null;
-      if (this.#policy.requireCancelFrontier && (!requiresPreparedPayload || frontier === null)) {
-        return { cancelId: null, executionAuthorized: false, inventory: order.inventory, frontierUnobserved: true };
-      }
+      if (this.#policy.requireCancelFrontier && (!requiresPreparedPayload || frontier === null)) return refuse('frontierUnobserved');
       const plan = this.#policy.requireProviderPlasma && sourceObservation?.height === height ?
         this.#providerOperationPlasma(cancelPublication, frontier, this.#plannedPrice(plasmaPrice), { sourceObservation }) : null;
-      if (this.#policy.requireProviderPlasma && plan === null) {
-        return { cancelId: null, executionAuthorized: false, inventory: order.inventory, accountHeld: true };
-      }
+      if (this.#policy.requireProviderPlasma && plan === null) return refuse('plasmaUnavailable');
       const { facts, agreement } = this.#verifiedFacts(sourceObservation, 'Fuse', fuseId, projectFixtureFusion);
       if (this.#needsProof(sourceObservation) && (matchingFusionHeight(facts, order, terms.observedHeight) !== height ||
-          !matchesPublishedPreparation(this.readFusePreparation(orderId), facts))) {
-        return { cancelId: null, executionAuthorized: false, inventory: order.inventory, observationUnverified: true };
-      }
+          !matchesPublishedPreparation(this.readFusePreparation(orderId), facts))) return refuse('observationUnverified');
       this.#requireNewOperation(cancelId);
       this.#recordObservationAgreement(orderId, 'cancel-authorized', agreement);
       this.#db.prepare('INSERT INTO cancellations VALUES (?, ?)').run(orderId, cancelId);
@@ -1560,6 +1554,10 @@ class Journal {
     `).get(orderId, frontierHeight + 1).height;
   }
 
+  /**
+   * Start the receive of a verified refund. A refusal names its reason. Null means that the policy grants no receive
+   * authority. Facts that show an open refund also undo the recorded receive of another wallet.
+   */
   beginReturnReceive({ orderId, fuseId, cancelId, receiver, returnId, receiveId, cancelHeight, allocationUnits },
     cancellationEvidence = {}, observedFrontier, { plasmaPrice, replaces } = {}) {
     if (!this.#policy.requireReturnReceive) return null;
@@ -1574,40 +1572,47 @@ class Journal {
         receiver === fixtureProfile.receiver && authorizedCancelId !== null && authorizedCancelId === cancelId &&
         allocationUnits === order.allocationUnits && cancelHeight >= terms.earliestHeight,
       'receive does not match the authorized cancellation');
+      const refuse = (reason) => ({ receiveId: null, executionAuthorized: false, inventory: order.inventory, [reason]: true });
       const cancelPreparation = this.readCancelPreparation(orderId);
-      if (order.inventory === 'recovered' || !matchesPublishedPreparation(cancelPreparation, cancellationEvidence)) return null;
-      requireCondition(order.inventory === 'committed', 'fusion inventory is not committed');
+      if (!matchesPublishedPreparation(cancelPreparation, cancellationEvidence)) return refuse('observationUnverified');
       const { facts, agreement } = this.#verifiedFacts(cancellationEvidence, 'CancelFuse', cancelId, projectFixtureCancellation);
-      // Only facts can show that a refund is open again after its return was recorded.
-      if (order.returnId !== null || this.#needsProof(cancellationEvidence)) {
-        if (!facts || facts.receive !== undefined) return null;
-        const send = matchingReturnSend(facts, {
+      const recorded = order.returnId !== null;
+      if (recorded || this.#needsProof(cancellationEvidence)) {
+        const send = facts && facts.receive === undefined ? matchingReturnSend(facts, {
           ...fixtureCancelFuseProfile, fuseId, cancelId, allocationUnits,
-        }, terms.earliestHeight);
-        if (send?.returnId !== returnId || send.cancelHeight !== cancelHeight) return null;
+        }, terms.earliestHeight) : null;
+        if (send?.returnId !== returnId || send.cancelHeight !== cancelHeight) return refuse('observationUnverified');
       }
+      // A node that lags behind does not see the recorded receive yet. The facts have to come from a chain that has reached
+      // it, and that has passed it by 30 momentums once the return counted as final.
+      const margin = order.inventory === 'recovered' ? finalDepth : 0;
+      if (recorded && facts.height - order.receiveHeight < margin) return refuse('observationUnverified');
       const existing = this.readReturnReceive(orderId);
       if (this.#mayReplace(receivePublication, orderId, existing?.receiveId, replaces, receiveId)) {
         this.#deleteIntent(receivePublication, orderId);
         this.#forgetObservationAgreement(orderId, 'receive-authorized');
       } else if (existing) {
-        if (existing.returnId !== returnId || existing.cancelHeight !== cancelHeight) return null;
-        return { ...existing, executionAuthorized: false };
+        const sameRefund = existing.returnId === returnId && existing.cancelHeight === cancelHeight;
+        return { ...existing, executionAuthorized: false, ...(sameRefund ? {} : { refundReplaced: true }) };
       }
       const frontier = this.#currentFrontier(observedFrontier);
-      const cancelPredecessor = cancelPreparation?.accountFrontier;
-      const foreignHeight = this.#foreignHeightAfterCancel(orderId, cancelPreparation);
-      const follows = foreignHeight === null ? frontier?.frontierId === cancelId &&
-        (!cancelPredecessor || frontier.frontierHeight === cancelPredecessor.frontierHeight + 1) :
-        frontier?.frontierHeight >= foreignHeight;
-      if (!follows || this.#providerAccountHeld(orderId)) return null;
+      if (frontier === null) return refuse('frontierUnobserved');
+      // The receive follows its CancelFuse directly, unless final foreign blocks behind it are recorded.
+      if (this.#foreignHeightAfterCancel(orderId, cancelPreparation) === null) {
+        const predecessor = cancelPreparation?.accountFrontier;
+        const blocksBehind = predecessor ? frontier.frontierHeight - predecessor.frontierHeight - 1 : 0;
+        if (blocksBehind > 0) return refuse('heightTaken');
+        if (blocksBehind < 0 || frontier.frontierId !== cancelId) return refuse('frontierUnobserved');
+      }
+      if (this.#providerAccountHeld(orderId)) return refuse('accountHeld');
       const plan = this.#policy.requireProviderPlasma ? this.#providerOperationPlasma(receivePublication, frontier,
         this.#plannedPrice(plasmaPrice), { sourceObservation: cancellationEvidence }) : undefined;
-      if (plan === null) return null;
+      if (plan === null) return refuse('plasmaUnavailable');
       requireCondition(returnId !== receiveId && ![fuseId, cancelId].includes(returnId) &&
         ![fuseId, cancelId].includes(receiveId), 'receive identity matches a recorded operation');
       // The recorded receive of another wallet is gone, because the facts show an open refund.
       this.#forgetReturn(orderId);
+      this.#setInventory(orderId, 'committed');
       const prior = this.#db.prepare(`
         SELECT 1 FROM returns WHERE return_id IN (?, ?) OR receive_id IN (?, ?)
         UNION ALL

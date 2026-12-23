@@ -281,10 +281,14 @@ for (const [name, terms] of [['provider-receive', providerPolicy], ['receive', g
     const order = f.cancel(f.deliver('receive-a'), 'fixture-cancel-a');
     const behind = f.view();
     const foreign = f.extend('fixture-foreign-block');
-    assert.equal(f.beginReceive(order, 'fixture-receive-a1'), null);
+    assert.equal(f.beginReceive(order, 'fixture-receive-a1').heightTaken, true);
+    const inconsistent = { ...behind, frontierHeight: behind.frontierHeight - 1 };
+    for (const lagging of [null, order.before, { ...behind, frontierId: 'fixture-other-block' }, inconsistent]) {
+      assert.equal(f.beginReceive(order, 'fixture-receive-a1', lagging).frontierUnobserved, true);
+    }
     f.chain.height += depth;
     assert.equal(f.supersede(order, 'Receive', f.see(foreign)).operationId, null);
-    assert.equal(f.beginReceive(order, 'fixture-receive-a1', behind), null);
+    assert.equal(f.beginReceive(order, 'fixture-receive-a1', behind).frontierUnobserved, true);
     assert.equal(f.beginReceive(order, 'fixture-receive-a1').executionAuthorized, true);
     assert.equal(f.journal.checkReceiveSigningFrontier(order.orderId, 'fixture-receive-a1', f.view()), true);
     const next = f.extend('fixture-next-foreign-block');
@@ -455,7 +459,7 @@ test('a receive does not start on the account height of a recorded block of anot
   const block = f.extend('fixture-other-wallet-block');
   f.chain.height += depth;
   f.supersede(order, 'Receive', f.see(block));
-  assert.equal(f.beginReceive(order, 'fixture-next-receive'), null);
+  assert.equal(f.beginReceive(order, 'fixture-next-receive').frontierUnobserved, true);
   f.extend('fixture-next-block');
   assert.equal(f.beginReceive(order, 'fixture-next-receive').executionAuthorized, true);
 });
@@ -559,17 +563,20 @@ test('a recovery block that was never cleared for signing can be replaced', (t) 
     return { ...order, signed, fields: { ...f.cancelFields(order, 'fixture-second-cancel'), returnId, cancelHeight } };
   };
   const receive = (canceled, receiveId, options) => f.journal.beginReturnReceive({ ...canceled.fields, receiver, receiveId },
-    f.refund(canceled), f.view(), { plasmaPrice: f.price, ...options })?.executionAuthorized ?? null;
+    f.refund(canceled), f.view(), { plasmaPrice: f.price, ...options });
   const lost = confirm('fixture-first-return');
-  assert.equal(receive(lost, 'fixture-first-receive'), true);
+  assert.equal(receive(lost, 'fixture-first-receive', { plasmaPrice: f.price - 1 }).plasmaUnavailable, true);
+  assert.equal(receive(lost, 'fixture-first-receive').executionAuthorized, true);
   // The cancellation is confirmed again, so its refund is another block. The receive was not signed yet.
   f.rollBack(before);
   const canceled = confirm('fixture-second-return');
-  assert.equal(receive(canceled, 'fixture-second-receive'), null);
-  assert.equal(receive(canceled, 'fixture-second-receive', { replaces: 'fixture-first-receive', plasmaPrice: 1_100 }), true);
+  const { refundReplaced, returnId } = receive(canceled, 'fixture-second-receive');
+  assert.deepEqual([refundReplaced, returnId], [true, 'fixture-first-return']);
+  assert.equal(receive(canceled, 'fixture-second-receive', { replaces: 'fixture-first-receive', plasmaPrice: 1_100 }).executionAuthorized, true);
   assert.equal(f.journal.readReceivePreparation(orderId).plannedPlasma.price, 1_100);
   const own = f.publish('Receive', order, { ...canceled.fields, receiveId: 'fixture-second-receive' });
-  assert.equal(receive(canceled, 'fixture-third-receive', { replaces: 'fixture-second-receive' }), false);
+  const { executionAuthorized, refundReplaced: another } = receive(canceled, 'fixture-third-receive', { replaces: 'fixture-second-receive' });
+  assert.deepEqual([executionAuthorized, another], [false, undefined]);
   assert.equal(f.reclaim(canceled, f.extend('fixture-second-receive'), own), 'returned');
 });
 
@@ -599,7 +606,10 @@ for (const [name, terms] of [['evidence', guardedPolicy], ['provider-evidence', 
     const receive = (evidence) => f.journal.beginReturnReceive({ ...canceled.fields, receiver, receiveId }, evidence, f.view(),
       { plasmaPrice: f.price });
     for (const fields of [{ returnSend: null }, { contract: { ...f.refund(canceled).contract, state: 'rejected' } },
-      { returnSend: { ...f.refund(canceled).returnSend, id: 'fixture-other-return' } }]) assert.equal(receive(refund(fields)), null);
+      { returnSend: { ...f.refund(canceled).returnSend, id: 'fixture-other-return' } },
+      f.seen(canceled, { id: 'fixture-other-wallet-receive', momentumHeight: f.chain.height })]) {
+      assert.equal(receive(refund(fields)).observationUnverified, true);
+    }
     assert.equal(receive(refund()).executionAuthorized, true);
     const signed = f.publish('Receive', order, { ...canceled.fields, receiveId });
     const block = f.extend(receiveId);
@@ -831,19 +841,39 @@ for (const [name, extra] of [['adopted', {}], ['adopted-paired', { observationRe
     f.chain.height += depth;
     f.supersede(order, 'Receive', f.agree('AccountBlock', foreign.id, { block: foreign }));
     const refunded = f.view();
-    // The receive that the chain has now replaces the recorded one.
-    for (const receiveId of ['fixture-first-wallet-receive', 'fixture-second-wallet-receive']) {
-      assert.equal(f.reclaim(order, f.extend(receiveId)), 'returned');
-      f.rollBack(refunded);
-    }
     const receive = (evidence) => f.journal.beginReturnReceive({ ...order.fields, receiver, receiveId: 'fixture-own-receive' },
       evidence, f.view(), { plasmaPrice: f.price });
+    // The receive that the chain has now replaces the recorded one.
+    for (const receiveId of ['fixture-first-wallet-receive', 'fixture-second-wallet-receive']) {
+      const lagging = f.refund(order);
+      assert.equal(f.reclaim(order, f.extend(receiveId)), 'returned');
+      // A node that has not reached the receive yet still shows an open refund.
+      f.anchors = [lagging, lagging];
+      assert.equal(receive(lagging).observationUnverified, true);
+      f.anchors = [];
+      f.rollBack(refunded);
+    }
     // An observer that only vouches for the refund does not outweigh the recorded return.
     const { payloadSha256, accountFrontier } = order.signed;
-    assert.equal(receive({ ...f.view(), payloadSha256, accountFrontier }), null);
+    assert.equal(receive({ ...f.view(), payloadSha256, accountFrontier }).observationUnverified, true);
     assert.equal(f.journal.readOrder(order.orderId).receiveId, 'fixture-second-wallet-receive');
+
+    // The third receive counts as final, but the node had followed a losing branch. Facts undo it once the chain has
+    // passed it by 30 momentums. Until then the node may only lag behind.
+    const third = f.extend('fixture-third-wallet-receive');
+    f.chain.height += depth;
+    assert.equal(f.reclaim(order, third), 'recovered');
+    f.rollBack(refunded);
+    f.chain.height = third.momentumHeight + depth - 1;
+    assert.equal(receive(f.refund(order)).observationUnverified, true);
+    f.chain.height += 1;
+    const next = f.start(`${name}-next`);
+    assert.equal(receive(f.refund(order)).accountHeld, true);
+    f.now = next.deliveryDeadlineAt;
+    f.journal.recordDeliveryTimeout(next.orderId);
     assert.equal(receive(f.refund(order)).executionAuthorized, true);
-    assert.equal(f.journal.readOrder(order.orderId).returnId, null);
+    const { returnId, inventory } = f.journal.readOrder(order.orderId);
+    assert.deepEqual([returnId, inventory], [null, 'committed']);
     assert.deepEqual(readReconciliation(f.path).providerAccount, { status: 'held' });
   });
 }

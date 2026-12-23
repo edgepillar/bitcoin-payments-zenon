@@ -355,7 +355,7 @@ test('settled LND replay reports the shortfall, keeps its lot committed and free
     view = { ...pricedAnchor(height, 1_100, fuseId, 6), availablePlasma: 57_750 };
     return f.journal.beginFulfillment(next.orderId, 'fixture-next-fuse', guarded()).status;
   };
-  assert.equal(start(minEligibleHeight), 'account-held');
+  assert.equal(start(minEligibleHeight), 'plasma-unavailable');
   assert.equal(start(minEligibleHeight - 1), 'unresolved');
   assert.equal(readReconciliation(f.path).providerAccount.status, 'held');
   view = pricedAnchor(minEligibleHeight, 1_100, fuseId, 6);
