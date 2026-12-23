@@ -1,5 +1,10 @@
 # Changelog
 
+## Draft 0.5.1 concurrent replicas
+
+- Wait for another writer from the first read when a journal is opened. A replica that started during a commit could fail with a locked database.
+- Race three replicas for every payment, Fuse and refund authority, and run the random histories on two replicas.
+
 ## Draft 0.5.1 experience question
 
 - Link a public question about recent Plasma experience that names no offer or price, and state when the released contract can reject an operation.

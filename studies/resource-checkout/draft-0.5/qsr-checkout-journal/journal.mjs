@@ -416,10 +416,12 @@ function openDatabase(path, creating) {
   checkJournalFile(path, creating);
   const db = new DatabaseSync(path);
   try {
+    // Another replica may be committing right now, so wait for it from the first read on.
+    db.exec('PRAGMA busy_timeout = 5000;');
     const version = db.prepare('PRAGMA user_version').get().user_version;
     requireCondition(creating ? version === 0 : supportedVersion(version),
       'unexpected database schema version');
-    db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;');
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;');
     const mode = db.prepare('PRAGMA journal_mode = TRUNCATE').get().journal_mode;
     requireCondition(mode === 'truncate', 'the rollback journal could not be configured');
     db.exec('PRAGMA synchronous = FULL;');

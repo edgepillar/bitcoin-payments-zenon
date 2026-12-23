@@ -6,15 +6,13 @@ import { fixtureCancelFuseProfile, fixtureProfile } from './fixture-profiles.mjs
 import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
 import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
 
-// Random histories interleave several orders with foreign account blocks, lost replies, clock jumps and reopens.
-// After every step the journal must agree with a small model of what really happened. At the end every history must
-// wind down to an idle account with all of its stock back.
+// Random histories interleave several orders with foreign account blocks, lost replies, clock jumps and reopens on two
+// replicas of one journal. After every step the journal must agree with a small model of what really happened. At the
+// end every history must wind down to an idle account with all of its stock back.
 // Set JOURNAL_HISTORY_OFFSET to explore other seeds. A failure names its seed and last steps.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-// The packaged seeds were chosen because together they reach every state named in the last case.
-const packagedOffset = 96;
-const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? packagedOffset);
+const offset = Number(process.env.JOURNAL_HISTORY_OFFSET ?? 0);
 const steps = 55;
 const historiesPerProfile = 4;
 const lot = 12;
@@ -77,7 +75,9 @@ function createHistory(path, seed, terms) {
   const options = {
     clock: () => now, readFixtureAnchor: view, readFixtureAccountFrontier: view, readFixtureProviderPlasma: view,
   };
-  let journal = createJournal(path, { ...options, policy: terms });
+  // Two replicas share the file, and every step may use either of them.
+  const replicas = [createJournal(path, { ...options, policy: terms }), reopenJournal(path, options)];
+  let journal = replicas[0];
 
   const guarded = () => ({ requiresPreparedPayload: true, accountFrontier: view() });
   // Operations whose outcome on the provider account is not known yet.
@@ -302,8 +302,10 @@ function createHistory(path, seed, terms) {
       chain.height += pick([0, 1, 3]);
     },
     reopen() {
+      const index = replicas.indexOf(journal);
       journal.close();
-      journal = reopenJournal(path, options);
+      replicas[index] = reopenJournal(path, options);
+      journal = replicas[index];
     },
   };
 
@@ -358,6 +360,7 @@ function createHistory(path, seed, terms) {
     }
     for (let round = 0; round < 8 && journal.snapshot().committedUnits > 0; round += 1) {
       for (const order of orders) {
+        journal = pick(replicas);
         if (order.eligibleHeight && !order.verifiedAt) verify(order);
         if (!order.cancelId && journal.readReclaimTerms(order.orderId)) cancel(order);
         if (order.cancelHeight && !order.recovered) collect(order);
@@ -369,12 +372,13 @@ function createHistory(path, seed, terms) {
   }
 
   return {
-    close: () => journal.close(),
+    close: () => replicas.forEach((replica) => replica.close()),
     run() {
       const taken = [];
       try {
         while (taken.length < steps) {
           const action = pick(plan);
+          journal = pick(replicas);
           taken.push(action);
           if (actions[action]() === false) taken.pop();
           else check();
@@ -406,7 +410,7 @@ for (const [index, [name, extra]] of profiles.entries()) {
   });
 }
 
-test('the packaged histories reach every kind of claim, recovery and superseded operation', { skip: offset !== packagedOffset }, () => {
+test('the packaged histories reach every kind of claim, recovery and superseded operation', { skip: offset !== 0 }, () => {
   const delivered = reached.filter(({ verifiedAt }) => verifiedAt);
   assert.ok(delivered.some(({ verifiedAt, deadline }) => verifiedAt < deadline));
   assert.ok(delivered.some(({ verifiedAt, deadline }) => verifiedAt >= deadline));

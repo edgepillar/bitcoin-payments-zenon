@@ -75,7 +75,8 @@ jobs:
             lnd-core-{invoice,overpaid,excess,window,conflict,late,timeout,unresolved,lateness,skew,behind,payout,upgrade} \
             zenon-controls-{ceiling,unsigned,authority,frontier-only,task-price,shortfall,buyer,upgrade} \
             guards-{admission,signing,reclaim,returns} \
-            superseded-{fuse,cancel,receive,provider-receive,paired,paired-cancel,plain} history-{1..16}; do
+            superseded-{fuse,cancel,receive,provider-receive,paired,paired-cancel,plain} \
+            replicas history-{1..16}; do
             : > "$scratch/$file.sqlite"
             : > "$scratch/$file.sqlite-journal"
           done
@@ -86,6 +87,7 @@ jobs:
             "$STUDY_DIRECTORY/qsr-checkout-journal/zenon-plasma-controls.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/journal-guards.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/journal-superseded.test.mjs" \
+            "$STUDY_DIRECTORY/qsr-checkout-journal/journal-replicas.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/journal-histories.test.mjs" 2>&1 |
             awk '
               /^(# )?\(node:[0-9]+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time$/ {next}

@@ -104,6 +104,10 @@
         "cases": 7,
         "file": "qsr-checkout-journal/journal-superseded.test.mjs"
       },
+      "journal_replicas": {
+        "cases": 1,
+        "file": "qsr-checkout-journal/journal-replicas.test.mjs"
+      },
       "journal_histories": {
         "cases": 5,
         "file": "qsr-checkout-journal/journal-histories.test.mjs"
