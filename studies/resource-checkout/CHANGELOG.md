@@ -1,5 +1,11 @@
 # Changelog
 
+## Draft 0.5.1 fair admission and overpayment
+
+- Deliver on-time payments of up to twice the price, as BOLT 4 allows, and owe back only the excess.
+- Add an optional minimum delivery time that closes payment before a task deadline.
+- Stop an order for another beneficiary from blocking an incoming send, and name paid invoices whose settlement time cannot be accepted.
+
 ## Draft 0.5.1 separate claims and stock
 
 - Record the customer's claim at every missed delivery deadline, as the agent card states, including a Fuse that may still be delivered or is first verified late.

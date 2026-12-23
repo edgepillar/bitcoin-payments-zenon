@@ -19,10 +19,10 @@ const settle = (order, amountMsat = order.amountMsat, settledAt = order.createdA
   paymentId: order.paymentId, network, receiver, amountMsat, settledAt,
 });
 
-function checkout(t, label) {
+function checkout(t, label, terms = policy) {
   const path = join(scratch, `lnd-core-${label}.sqlite`);
   let now = 11_500;
-  const options = { policy, clock: () => now };
+  const options = { policy: terms, clock: () => now };
   let current = createJournal(path, options);
   t.after(() => current.close());
   return {
@@ -74,7 +74,7 @@ test('strict invoice identity and underpayment leave the reservation untouched',
   const order = f.quote();
   for (const fields of [{ r_hash: 'incorrect' }, { value_msat: '4999' }, { amt_paid_msat: '4999' },
     { is_amp: true }, { is_keysend: true }]) {
-    assert.equal(observe(f.journal, order, fields).status, 'invalid-observation');
+    assert.deepEqual(observe(f.journal, order, fields), { status: 'invalid-observation', orderId: order.orderId });
   }
   for (const fields of [{ network: 'fixture-other-network' }, { receiver: 'fixture-other-provider' }]) {
     assert.throws(() => f.journal.acceptSettlement({ ...settle(order), ...fields }), /outside the fixture domain/);
@@ -83,30 +83,76 @@ test('strict invoice identity and underpayment leave the reservation untouched',
   assert.equal(f.journal.snapshot().reservedUnits, 10);
 });
 
-test('overpayment records the whole amount, no job, and durable compensation', (t) => {
+test('a payment above twice the price records the whole amount, no job, and durable compensation', (t) => {
   const f = checkout(t, 'overpaid');
   const order = f.quote();
   const outcome = { status: 'liability-recorded', orderId: order.orderId, reason: 'overpaid' };
-  assert.deepEqual(observe(f.journal, order, { amt_paid_msat: '5123' }), outcome);
+  assert.deepEqual(observe(f.journal, order, { amt_paid_msat: '10001' }), outcome);
   f.reopen();
   assert.deepEqual(observe(f.journal, order), outcome);
-  assert.equal(f.journal.acceptSettlement(settle(order, 5_123)).paidMsat, 5_123);
+  assert.equal(f.journal.acceptSettlement(settle(order, 10_001)).paidMsat, 10_001);
   assert.throws(() => f.journal.acceptSettlement(settle(order)), /settlement conflicts/);
   assert.throws(() => f.journal.beginFulfillment(order.orderId, 'fixture-unauthorized-operation'), /no fulfillment job/);
   assert.equal(f.journal.snapshot().settlements, 1);
   assert.equal(f.journal.snapshot().jobs, 0);
   assert.equal(f.journal.snapshot().availableUnits, 20);
-  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '5123' });
+  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '10001' });
   assert.throws(() => f.journal.beginCompensation(approval(order, 'overpaid')), /does not match/);
-  const intent = approval(order, 'overpaid', 5_123);
+  const intent = approval(order, 'overpaid', 10_001);
   assert.equal(f.journal.beginCompensation(intent).executionAuthorized, true);
   assert.equal(f.journal.observeCompensation(order.orderId, { ...receipt(intent), amountMsat: 5_000 }).payoutReceiptId, null);
   const confirmed = f.journal.observeCompensation(order.orderId, receipt(intent));
   f.reopen();
   assert.deepEqual(f.journal.beginCompensation(intent), { ...confirmed, executionAuthorized: false });
   assert.deepEqual(f.journal.observeCompensation(order.orderId, receipt(intent)), confirmed);
-  assert.deepEqual(readReconciliation(f.path).compensationPaid, { count: 1, amountMsat: '5123' });
+  assert.deepEqual(readReconciliation(f.path).compensationPaid, { count: 1, amountMsat: '10001' });
   assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 0, amountMsat: '0' });
+});
+
+test('an on-time payment of up to twice the price is delivered and owes back only the excess', (t) => {
+  const f = checkout(t, 'excess');
+  const buy = (name, paidMsat) => {
+    const order = f.quote(name);
+    const { orderId, beneficiary } = order;
+    assert.deepEqual(observe(f.journal, order, { amt_paid_msat: String(paidMsat) }), { status: 'job-recorded', orderId, job: 'ready' });
+    const fuseId = `fixture-fuse-${name}`;
+    f.journal.beginFulfillment(orderId, fuseId);
+    return { order, fuseId, delivery: { orderId, fuseId, receiver, beneficiary, allocationUnits: 10, eligibleHeight: 3_600 } };
+  };
+  const served = buy('excess-served', 10_000);
+  const missed = buy('excess-missed', 5_001);
+  assert.equal(f.journal.snapshot().liabilities, 0);
+  const delivered = f.journal.observeDelivery(served.delivery);
+  assert.deepEqual([delivered.job, delivered.inventory, delivered.liability], ['delivered', 'committed', 'overpaid']);
+  f.reopen();
+  assert.equal(observe(f.journal, served.order).reason, 'overpaid');
+  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '5000' });
+
+  const { fuseId } = served;
+  assert.throws(() => f.journal.beginCompensation({ ...approval(served.order, 'overpaid', 10_000), fuseId }), /does not match/);
+  const intent = approval(served.order, 'overpaid', 5_000);
+  assert.equal(f.journal.beginCompensation({ ...intent, fuseId }).executionAuthorized, true);
+  assert.equal(f.journal.observeCompensation(served.order.orderId, { ...receipt(intent), amountMsat: 10_000 }).payoutReceiptId, null);
+  f.journal.observeCompensation(served.order.orderId, receipt(intent));
+
+  f.time(f.journal.readOrder(missed.order.orderId).deliveryDeadlineAt);
+  assert.equal(f.journal.observeDelivery(missed.delivery).liability, 'delivery-timeout');
+  const report = readReconciliation(f.path);
+  assert.deepEqual(report.paymentLiabilities, { count: 1, amountMsat: '5001' });
+  assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
+});
+
+test('payment closes while the task deadline still leaves time for delivery', (t) => {
+  const terms = { ...policy, quoteLifetimeMs: 60_000, minDeliveryMs: 30_000 };
+  assert.throws(() => createJournal('unused', { policy: { ...terms, minDeliveryMs: 120_001 }, clock: () => 0 }), /delivery window/);
+  const f = checkout(t, 'window', terms);
+  assert.throws(() => f.quote('window-short', { taskDeadlineAt: 41_500 }), /leaves no time for delivery/);
+  assert.equal(f.quote('window-last', { taskDeadlineAt: 41_501 }).expiresAt, 11_501);
+  f.reopen();
+  const order = f.quote('window', { taskDeadlineAt: 60_000 });
+  assert.equal(order.expiresAt, 30_000);
+  f.time(30_000);
+  assert.equal(observe(f.journal, order).reason, 'quote-expired');
 });
 
 test('late observation records one claim per payment and counts unswept stock', (t) => {
@@ -230,7 +276,8 @@ test('LND forward skew is bounded at 1000 ms and replay preserves the observatio
   const f = checkout(t, 'skew');
   const order = f.quote('skew', { taskDeadlineAt: 13_000 });
   f.time(11_999);
-  assert.equal(observe(f.journal, order, { settle_date: '13' }).status, 'invalid-observation');
+  const conflict = { status: 'invalid-observation', orderId: order.orderId, reason: 'settlement-time' };
+  assert.deepEqual(observe(f.journal, order, { settle_date: '13' }), conflict);
   assert.equal(f.journal.snapshot().settlements, 0);
   f.time(12_000);
   assert.throws(() => f.journal.acceptSettlement(settle(order, order.amountMsat, 13_000)), /invalid settlement time/);
@@ -254,7 +301,7 @@ test('LND backward skew is bounded at 1000 ms and records the settlement at orde
   const beyond = f.quote('behind-beyond');
   assert.equal(observe(f.journal, within, { settle_date: '10' }).status, 'job-recorded');
   assert.equal(f.journal.readOrder(within.orderId).settledAt, 11_999);
-  assert.equal(observe(f.journal, beyond, { settle_date: '10' }).status, 'invalid-observation');
+  assert.equal(observe(f.journal, beyond, { settle_date: '10' }).reason, 'settlement-time');
   assert.equal(f.journal.snapshot().settlements, 1);
   f.time(beyond.expiresAt);
   f.reopen();
@@ -266,10 +313,10 @@ test('compensation rejects conflicting intent, conflicting receipt and cross-ord
   const f = checkout(t, 'payout');
   const a = f.quote('payout-a');
   const b = f.quote('payout-b');
-  const intentA = approval(a, 'overpaid', 6_000);
-  const intentB = approval(b, 'overpaid', 6_000);
-  f.journal.acceptSettlement(settle(a, 6_000));
-  f.journal.acceptSettlement(settle(b, 6_000));
+  const intentA = approval(a, 'overpaid', 12_000);
+  const intentB = approval(b, 'overpaid', 12_000);
+  f.journal.acceptSettlement(settle(a, 12_000));
+  f.journal.acceptSettlement(settle(b, 12_000));
   assert.equal(f.journal.beginCompensation(intentA).executionAuthorized, true);
   assert.equal(f.journal.beginCompensation(intentA).executionAuthorized, false);
   assert.throws(() => f.journal.beginCompensation({ ...intentA, payoutId: 'fixture-conflicting-payout' }), /conflicts/);
@@ -280,7 +327,7 @@ test('compensation rejects conflicting intent, conflicting receipt and cross-ord
   assert.throws(() => f.journal.observeCompensation(a.orderId, receipt(intentA, 'fixture-conflicting-receipt')), /conflicts/);
   assert.throws(() => f.journal.observeCompensation(b.orderId, receipt(intentB, receipt(intentA).receiptId)), /already in use/);
   assert.equal(f.journal.readCompensation(b.orderId).payoutReceiptId, null);
-  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '6000' });
+  assert.deepEqual(readReconciliation(f.path).paymentLiabilities, { count: 1, amountMsat: '12000' });
 });
 
 test('v12 upgrade preserves historical principal and does not invent a delivery deadline', (t) => {

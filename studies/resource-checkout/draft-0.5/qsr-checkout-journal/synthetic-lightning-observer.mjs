@@ -1,15 +1,15 @@
 import { fixtureProfile, SettlementTimeError } from './journal.mjs';
 
-function recordedOutcome(order) {
-  if (order.job !== null && order.liability === null) {
-    return { status: 'job-recorded', orderId: order.orderId, job: order.job };
-  }
-  // A shortfall or a missed deadline can leave the original Fuse job open for reclaim.
-  const retained = ['delivery-shortfall', 'delivery-timeout'].includes(order.liability) && order.job !== 'ready';
-  if (order.liability !== null && (order.job === null || retained)) {
-    return { status: 'liability-recorded', orderId: order.orderId, reason: order.liability };
-  }
+function recordedOutcome({ orderId, job, liability }) {
+  if (liability === null && job !== null) return { status: 'job-recorded', orderId, job };
+  // A claim can stand beside the original Fuse, which stays open for reclaim.
+  if (liability !== null && job !== 'ready') return { status: 'liability-recorded', orderId, reason: liability };
   throw new Error('The recorded settlement requires reconciliation');
+}
+
+// The invoice is paid, so an operator must reconcile it although the journal cannot accept its time.
+function timeConflict(orderId) {
+  return { status: 'invalid-observation', orderId, reason: 'settlement-time' };
 }
 
 /**
@@ -55,10 +55,10 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
         case 'unknown':
           return { status: 'unobserved', orderId };
         case 'settled':
-          if (!Number.isSafeInteger(paidMsat) || paidMsat < order.amountMsat || !Number.isSafeInteger(settledAt) ||
-              settledAt < order.createdAt) {
+          if (!Number.isSafeInteger(paidMsat) || paidMsat < order.amountMsat || !Number.isSafeInteger(settledAt)) {
             return { status: 'invalid-observation', orderId };
           }
+          if (settledAt < order.createdAt) return timeConflict(orderId);
           break;
         default:
           return { status: 'invalid-observation', orderId };
@@ -72,7 +72,7 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
         }, { lndSecondPrecision });
         return recordedOutcome(accepted);
       } catch (error) {
-        if (error instanceof SettlementTimeError) return { status: 'invalid-observation', orderId };
+        if (error instanceof SettlementTimeError) return timeConflict(orderId);
         throw error;
       }
     },

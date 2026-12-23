@@ -58,7 +58,7 @@ function envelope(preparation, terms, payload = Buffer.from(JSON.stringify(terms
 
 const published = ({ payloadSha256, accountFrontier }) => ({ payloadSha256, accountFrontier });
 
-test('quote admission respects unpaid slots, stock, the held account and one order per incoming send', (t) => {
+test('quote admission respects unpaid slots, stock, the held account and one order per beneficiary and incoming send', (t) => {
   const f = fixture(t, 'admission', policy);
   const task = { incomingId: 'fixture-incoming-send', startHeight: 5, deadlineHeight: 90 };
   const first = f.journal.quote(identities('first'));
@@ -69,9 +69,10 @@ test('quote admission respects unpaid slots, stock, the held account and one ord
   assert.throws(() => f.journal.quote(identities('second')), /provider account held/);
   f.journal.observeDelivery({ ...originalTerms(first, fuseId), receiver, beneficiary: first.beneficiary, eligibleHeight });
   f.buy('second', { buyerReceiveTask: task });
-  assert.throws(() => f.journal.quote({ ...identities('third'), buyerReceiveTask: task }), /task already has an order/);
+  const { beneficiary } = identities('second');
+  assert.throws(() => f.journal.quote({ ...identities('third'), beneficiary, buyerReceiveTask: task }), /task already has an order/);
   assert.equal(f.journal.snapshot().unpaidQuotes, 0);
-  assert.throws(() => f.journal.quote(identities('third')), /inventory admission refused/);
+  assert.throws(() => f.journal.quote({ ...identities('third'), buyerReceiveTask: task }), /inventory admission refused/);
   assert.equal(f.journal.snapshot().availableUnits, 0);
 });
 
