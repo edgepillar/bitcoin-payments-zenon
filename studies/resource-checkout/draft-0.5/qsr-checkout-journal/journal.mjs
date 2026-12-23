@@ -5,18 +5,20 @@ import { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixture
 import {
   matchesFixtureAnchor, normalizeFixtureAnchor,
   matchingEligibilityHeight, matchingFusionHeight, matchingReturnSend, matchingSpendableReturn,
-  normalizeFixtureObserverIds, projectFixtureBuyerReceive, readFixtureObservationAgreement,
+  normalizeFixtureObserverIds, projectFixtureAccountBlock, projectFixtureBuyerReceive, readFixtureObservationAgreement,
 } from './synthetic-zenon-observations.mjs';
 import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-plasma.mjs';
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-const schemaVersion = 14;
-const providerPlasmaSchemaVersion = 15;
+const schemaVersion = 16;
+const providerPlasmaSchemaVersion = 17;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
 const providerPriceScale = 1_000n;
+// A go-zenon node refuses to roll back more than 30 momentums, so a block this deep keeps its account height.
+const supersededDepth = 30;
 const fixturePayloadLimit = 4096;
 const minimumHeightColumn = 'min_eligible_height INTEGER CHECK (min_eligible_height > 0)';
 const cancellationSchema = `
@@ -117,6 +119,19 @@ const providerPlasmaSchema = `
 `;
 const publications = [fusePublication, cancelPublication, receivePublication];
 
+const supersededSchema = `
+  CREATE TABLE superseded_operations (
+    order_id TEXT NOT NULL REFERENCES orders (id),
+    operation TEXT NOT NULL CHECK (operation IN ('Fuse', 'CancelFuse', 'Receive')),
+    account_height INTEGER NOT NULL CHECK (account_height > 1),
+    operation_id TEXT UNIQUE,
+    payload_sha256 TEXT,
+    block_id TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    PRIMARY KEY (order_id, operation, account_height)
+  ) STRICT;
+`;
+
 const preparationSchema = ({ preparation, parent }) => `
   CREATE TABLE ${preparation} (
     order_id TEXT PRIMARY KEY REFERENCES ${parent} (order_id),
@@ -202,6 +217,7 @@ const schema = `
   ${observationSchema}
   ${taskPriceSchema}
   ${buyerReceiveSchema}
+  ${supersededSchema}
 `;
 
 const orderColumns = `
@@ -276,6 +292,14 @@ function readBuyerReceiveReceipt(db, orderId) {
 function owedMsat({ liability, job, paidMsat, amountMsat }) {
   const paid = paidMsat ?? amountMsat;
   return liability === 'overpaid' && job !== null ? paid - amountMsat : paid;
+}
+
+function readSupersededOperations(db, orderId) {
+  return db.prepare(`
+    SELECT operation, operation_id AS operationId, account_height AS accountHeight, block_id AS blockId,
+      payload_sha256 AS payloadSha256, evidence
+    FROM superseded_operations WHERE order_id = ? ORDER BY account_height
+  `).all(orderId).map(({ evidence, ...row }) => ({ ...row, ...JSON.parse(evidence) }));
 }
 
 function payoutTable(order) {
@@ -371,6 +395,11 @@ function checkJournalFile(path, creating) {
     creating ? 'creation requires an owned empty file' : 'reopening requires an existing journal');
 }
 
+// Since v13 an odd version marks a journal with provider Plasma accounting.
+function accountsProviderPlasma(version) {
+  return version >= 13 && version % 2 === 1;
+}
+
 function supportedVersion(version) {
   return Number.isInteger(version) && version >= 1 && version <= providerPlasmaSchemaVersion;
 }
@@ -398,7 +427,7 @@ function readPolicy(db) {
   requireCondition(row, 'missing fixture policy');
   const policy = validatePolicy(JSON.parse(row.terms));
   const { user_version: version } = db.prepare('PRAGMA user_version').get();
-  requireCondition(policy.requireProviderPlasma === (version === 13 || version === providerPlasmaSchemaVersion),
+  requireCondition(policy.requireProviderPlasma === accountsProviderPlasma(version),
     'Provider Plasma policy and journal version differ');
   return policy;
 }
@@ -440,7 +469,7 @@ function upgradeJournal(db) {
   if (version < 10) db.exec(observationSchema);
   if (version < 11) db.exec(taskPriceSchema);
   if (version < 12) db.exec(buyerReceiveSchema);
-  if (version < schemaVersion) {
+  if (version < 14) {
     db.exec(`
       ALTER TABLE orders ADD COLUMN ${taskDeadlineColumn};
       ALTER TABLE settlements ADD COLUMN ${paidAmountColumn};
@@ -453,7 +482,12 @@ function upgradeJournal(db) {
       INSERT INTO compensations SELECT * FROM old_compensations;
       DROP TABLE old_compensations;
       DROP TABLE old_liabilities;
-      PRAGMA user_version = ${version === 13 ? providerPlasmaSchemaVersion : schemaVersion};
+    `);
+  }
+  if (version < schemaVersion) {
+    db.exec(`
+      ${supersededSchema}
+      PRAGMA user_version = ${accountsProviderPlasma(version) ? providerPlasmaSchemaVersion : schemaVersion};
     `);
   }
   db.exec('COMMIT;');
@@ -758,21 +792,7 @@ class Journal {
       const order = this.readOrder(orderId);
       const task = order?.buyerReceiveTask;
       if (!task || order.job !== 'delivered') return null;
-      const agreement = this.#observationAgreement(observation, 'BuyerReceive', task.incomingId);
-      let facts;
-      if (this.#policy.observationReaders) {
-        if (!agreement) return null;
-        facts = observation;
-      } else {
-        try {
-          const anchor = normalizeFixtureAnchor(this.#readFixtureAnchor?.());
-          if (!anchor) return null;
-          facts = projectFixtureBuyerReceive(observation, task.incomingId, anchor);
-          if (!matchesFixtureAnchor(this.#readFixtureAnchor(), anchor)) return null;
-        } catch {
-          return null;
-        }
-      }
+      const { facts, agreement } = this.#verifiedFacts(observation, 'BuyerReceive', task.incomingId, projectFixtureBuyerReceive);
       if (!facts || facts.beneficiary !== order.beneficiary || facts.incomingHeight > task.startHeight ||
           facts.receiveHeight <= task.startHeight || facts.receiveId === order.fuseId) return null;
       const stored = this.readBuyerReceive(orderId);
@@ -868,9 +888,7 @@ class Journal {
         'delivery timeout requires a paid order without a verified delivery or an existing claim');
       requireCondition(this.#deliveryDeadlineReached(order), 'delivery deadline has not been established or reached');
       if (order.job === 'ready' || this.#fuseNeverAuthorized(order)) {
-        for (const table of [fusePublication.frontier, fusePublication.preparation, 'jobs']) {
-          this.#db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
-        }
+        this.#deleteIntent(fusePublication, orderId);
         this.#setInventory(orderId, 'released');
       }
       this.#db.prepare("INSERT INTO liabilities VALUES (?, 'delivery-timeout')").run(orderId);
@@ -984,6 +1002,7 @@ class Journal {
           !this.#providerOperationPlasma(fusePublication, frontier, { protectEligibleReturns: true })) {
         return { orderId, fuseId: null, executionAuthorized: false, status: 'account-held' };
       }
+      this.#requireNewOperation(proposedFuseId);
       this.#db.prepare("UPDATE jobs SET status = 'unresolved', fuse_id = ? WHERE order_id = ?")
         .run(proposedFuseId, orderId);
       if (requiresPreparedPayload) this.#createPreparation(fusePublication, orderId, frontier);
@@ -997,6 +1016,17 @@ class Journal {
       this.#db.prepare(`INSERT INTO ${tables.frontier} (order_id, frontier_id, frontier_height) VALUES (?, ?, ?)`)
         .run(orderId, frontier.frontierId, frontier.frontierHeight);
     }
+  }
+
+  #deleteIntent({ frontier, preparation, parent }, orderId) {
+    for (const table of [frontier, preparation, parent]) {
+      this.#db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
+    }
+  }
+
+  #requireNewOperation(operationId) {
+    const superseded = this.#db.prepare('SELECT 1 FROM superseded_operations WHERE operation_id = ?').get(operationId);
+    requireCondition(!superseded, 'operation identity was already superseded');
   }
 
   #readPreparation(tables, orderId) {
@@ -1114,7 +1144,8 @@ class Journal {
           this.#reclaimTerms(order) !== null && order.inventory === 'committed',
           'No pending signed intent to authorize');
         const reused = publications.some((other) => other !== tables &&
-          this.#db.prepare(`SELECT 1 FROM ${other.preparation} WHERE payload_sha256 = ?`).get(payloadSha256));
+          this.#db.prepare(`SELECT 1 FROM ${other.preparation} WHERE payload_sha256 = ?`).get(payloadSha256)) ||
+          this.#db.prepare('SELECT 1 FROM superseded_operations WHERE payload_sha256 = ?').get(payloadSha256);
         if (reused) return null;
         this.#db.prepare(`UPDATE ${tables.preparation} SET payload = ?, payload_sha256 = ? WHERE order_id = ?`)
           .run(payload, payloadSha256, orderId);
@@ -1163,6 +1194,19 @@ class Journal {
     });
   }
 
+  // Facts at the current anchor. Paired observers must agree on them when the policy names any.
+  #verifiedFacts(observation, operation, operationId, project) {
+    const agreement = this.#observationAgreement(observation, operation, operationId);
+    if (this.#policy.observationReaders) return { facts: agreement && observation, agreement };
+    try {
+      const anchor = normalizeFixtureAnchor(this.#readFixtureAnchor?.());
+      const facts = anchor && project(observation, operationId, anchor);
+      return { facts: facts && matchesFixtureAnchor(this.#readFixtureAnchor(), anchor) ? facts : null, agreement };
+    } catch {
+      return { facts: null, agreement };
+    }
+  }
+
   #recordObservationAgreement(orderId, step, agreement) {
     if (agreement) this.#db.prepare('INSERT INTO observation_agreements VALUES (?, ?, ?)')
       .run(orderId, step, JSON.stringify(agreement));
@@ -1183,6 +1227,7 @@ class Journal {
       }
       requireCondition(order.job === 'unresolved', 'no authorized fusion to reconcile');
       if (order.shortfallHeight !== undefined) return order;
+      requireCondition(order.inventory === 'committed', 'the original fusion was superseded');
       const agreement = this.#observationAgreement(sourceObservation, 'Fuse', fuseId);
       if (this.#policy.observationReaders && (!agreement || matchingEligibilityHeight(sourceObservation, {
         ...fixtureFuseProfile, fuseId, beneficiary, allocationUnits,
@@ -1248,6 +1293,7 @@ class Journal {
           !matchesPublishedPreparation(this.readFusePreparation(orderId), sourceObservation))) {
         return { cancelId: null, executionAuthorized: false, inventory: order.inventory, observationUnverified: true };
       }
+      this.#requireNewOperation(cancelId);
       this.#recordObservationAgreement(orderId, 'cancel-authorized', agreement);
       this.#db.prepare('INSERT INTO cancellations VALUES (?, ?)').run(orderId, cancelId);
       if (requiresPreparedPayload) this.#createPreparation(cancelPublication, orderId, frontier);
@@ -1261,6 +1307,15 @@ class Journal {
       FROM return_receives WHERE order_id = ?
     `).get(fixtureId(orderId, 'orderId'));
     return row ? { ...row } : null;
+  }
+
+  // The latest height behind the current cancellation that is recorded as holding a foreign block.
+  #foreignHeightAfterCancel(orderId, cancelPreparation) {
+    const { frontierHeight } = cancelPreparation?.accountFrontier ?? {};
+    return frontierHeight === undefined ? null : this.#db.prepare(`
+      SELECT max(account_height) AS height FROM superseded_operations
+      WHERE order_id = ? AND operation = 'Receive' AND account_height > ?
+    `).get(orderId, frontierHeight + 1).height;
   }
 
   beginReturnReceive({ orderId, fuseId, cancelId, receiver, returnId, receiveId, cancelHeight, allocationUnits },
@@ -1295,9 +1350,11 @@ class Journal {
       }
       const frontier = normalizeFixtureAccountFrontier(observedFrontier);
       const cancelPredecessor = cancelPreparation?.accountFrontier;
-      if (!frontier || frontier.frontierId !== cancelId ||
-          (cancelPredecessor && frontier.frontierHeight !== cancelPredecessor.frontierHeight + 1) ||
-          this.#providerAccountHeld(orderId)) return null;
+      const foreignHeight = this.#foreignHeightAfterCancel(orderId, cancelPreparation);
+      const follows = foreignHeight === null ? frontier?.frontierId === cancelId &&
+        (!cancelPredecessor || frontier.frontierHeight === cancelPredecessor.frontierHeight + 1) :
+        frontier?.frontierHeight >= foreignHeight;
+      if (!follows || this.#providerAccountHeld(orderId)) return null;
       if (this.#policy.requireProviderPlasma &&
           !this.#providerOperationPlasma(receivePublication, frontier, { sourceObservation: cancellationEvidence })) return null;
       requireCondition(returnId !== receiveId && ![fuseId, cancelId].includes(returnId) &&
@@ -1309,6 +1366,7 @@ class Journal {
         LIMIT 1
       `).get(returnId, receiveId, returnId, receiveId, returnId, receiveId, returnId, receiveId);
       requireCondition(!prior, 'return or receive already bound to another order');
+      this.#requireNewOperation(receiveId);
       this.#recordObservationAgreement(orderId, 'receive-authorized', agreement);
       this.#db.prepare('INSERT INTO return_receives VALUES (?, ?, ?, ?)').run(orderId, returnId, receiveId, cancelHeight);
       this.#createPreparation(receivePublication, orderId, frontier);
@@ -1352,9 +1410,12 @@ class Journal {
             spendable.receiveHeight !== receiveHeight || spendable.cancelHeight !== observation.cancelHeight) return order;
       }
       const cancelEvidence = agreement ? sourceObservation : observation;
-      if (!matchesPublishedPreparation(this.readCancelPreparation(orderId), cancelEvidence)) return order;
-      if (this.#policy.requireReturnReceive) {
-        const receive = this.readReturnReceive(orderId);
+      const cancelPreparation = this.readCancelPreparation(orderId);
+      if (!matchesPublishedPreparation(cancelPreparation, cancelEvidence)) return order;
+      const receive = this.readReturnReceive(orderId);
+      // A recorded foreign block behind the cancellation may be, or precede, another wallet's receive of this refund.
+      const foreign = receive === null && this.#foreignHeightAfterCancel(orderId, cancelPreparation) !== null;
+      if (this.#policy.requireReturnReceive && !foreign) {
         const preparation = this.readReceivePreparation(orderId);
         const receiveEvidence = agreement ? sourceObservation.receive : {
           payloadSha256: observation.receivePayloadSha256, accountFrontier: observation.receiveAccountFrontier,
@@ -1373,6 +1434,72 @@ class Journal {
       this.#db.prepare('INSERT INTO returns VALUES (?, ?, ?, ?)').run(orderId, returnId, receiveId, receiveHeight);
       this.#setInventory(orderId, 'recovered');
       return this.#order(orderId);
+    });
+  }
+
+  // The operation that still needs an account height. A receive can lose its height before it has an intent.
+  #openOperation(tables, order) {
+    const { orderId, fuseId, job, inventory, shortfallHeight } = order;
+    const cancelId = this.readCancellation(orderId);
+    const receiveId = this.readReturnReceive(orderId)?.receiveId ?? null;
+    const { operationId, open } = {
+      Fuse: { operationId: fuseId, open: job === 'unresolved' && shortfallHeight === undefined },
+      CancelFuse: { operationId: cancelId, open: cancelId !== null && receiveId === null },
+      Receive: { operationId: receiveId, open: cancelId !== null },
+    }[tables.operation];
+    requireCondition(open && inventory === 'committed', 'no open operation to supersede');
+    const { payloadSha256 = null, accountFrontier } = this.#readPreparation(tables, orderId) ?? {};
+    const cancelFrontier = operationId === null ? this.readCancelPreparation(orderId)?.accountFrontier : undefined;
+    requireCondition(accountFrontier || cancelFrontier, 'the operation has no recorded account frontier');
+    const accountHeight = accountFrontier ? accountFrontier.frontierHeight + 1 : cancelFrontier.frontierHeight + 2;
+    return { operationId, payloadSha256, accountHeight };
+  }
+
+  /**
+   * Close an operation that can never be applied, because another deeply confirmed block holds its account height.
+   * A superseded Fuse frees its lot. A superseded CancelFuse or Receive can start again under a new identity.
+   * Returns null while the evidence does not prove this.
+   */
+  recordSupersededOperation({ orderId, operation }, observation) {
+    const tables = publications.find((candidate) => candidate.operation === operation);
+    requireCondition(tables !== undefined, 'unknown provider operation');
+    return this.#write(() => {
+      const order = this.#order(orderId);
+      const { facts, agreement } = this.#verifiedFacts(observation, 'AccountBlock', observation?.block?.id, projectFixtureAccountBlock);
+      if (!facts || facts.height - facts.block.momentumHeight < supersededDepth) return null;
+      const { id: blockId, accountHeight, momentumHeight } = facts.block;
+      const find = () => readSupersededOperations(this.#db, orderId)
+        .find((entry) => entry.operation === operation && entry.accountHeight === accountHeight);
+      const recorded = find();
+      if (recorded) {
+        requireCondition(recorded.blockId === blockId, 'account block conflicts with the recorded supersession');
+        return recorded;
+      }
+      const open = this.#openOperation(tables, order);
+      if (open.accountHeight !== accountHeight || open.operationId === blockId) return null;
+      requireCondition(tables !== fusePublication || order.liability !== null,
+        'record the missed delivery deadline before its lot is freed');
+
+      const step = { CancelFuse: 'cancel-authorized', Receive: 'receive-authorized' }[operation] ?? null;
+      const authorization = this.#db.prepare('SELECT receipt FROM observation_agreements WHERE order_id = ? AND step = ?')
+        .get(orderId, step);
+      this.#db.prepare('INSERT INTO superseded_operations VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(orderId, operation, accountHeight, open.operationId, open.payloadSha256, blockId, JSON.stringify({
+          momentumHeight, observedHeight: facts.height, observedAnchorId: facts.anchorId,
+          ...(agreement ? { observerIds: agreement.observerIds } : {}),
+          ...(authorization ? { authorization: JSON.parse(authorization.receipt) } : {}),
+        }));
+      if (tables === fusePublication) {
+        this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'conflicted' WHERE order_id = ?`).run(orderId);
+        this.#setInventory(orderId, 'released');
+      } else {
+        this.#db.prepare('DELETE FROM observation_agreements WHERE order_id = ? AND step = ?').run(orderId, step);
+        if (this.#policy.requireProviderPlasma) {
+          this.#db.prepare('DELETE FROM provider_plasma_signing WHERE order_id = ? AND operation = ?').run(orderId, operation);
+        }
+        this.#deleteIntent(tables, orderId);
+      }
+      return find();
     });
   }
 
@@ -1508,7 +1635,7 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     const taskPriceTable = version >= 11 ? taskPriceOrderTable : '';
     const buyerReceiveColumn = version >= 12 ? `, ${buyerReceiveOrderColumns}` : '';
     const buyerReceiveTable = version >= 12 ? buyerReceiveOrderTable : '';
-    const settlementFields = version >= schemaVersion ? `, ${settlementColumns}` : '';
+    const settlementFields = version >= 14 ? `, ${settlementColumns}` : '';
     const rows = db.prepare(`
       SELECT ${orderColumns}${settlementFields}, ${quotedHeight} AS minEligibleHeight, ${cancelColumn} AS cancelId
         , ${liabilityColumns} ${compensationColumns} ${frontierColumn} ${cancelFrontierColumn} ${receiveColumns} ${taskPriceColumn} ${buyerReceiveColumn}
@@ -1540,6 +1667,8 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
           SELECT step, receipt FROM observation_agreements WHERE order_id = ? ORDER BY step
         `).all(id).map(({ step, receipt }) => ({ step, ...JSON.parse(receipt) }));
       }
+      const superseded = version >= 16 ? readSupersededOperations(db, id) : [];
+      if (superseded.length > 0) order.supersededOperations = superseded;
       if (order.buyerReceiveTask) {
         const receipt = readBuyerReceiveReceipt(db, id);
         if (receipt) order.buyerReceiveReceipt = receipt;

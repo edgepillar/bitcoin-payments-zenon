@@ -1,5 +1,10 @@
 # Changelog
 
+## Draft 0.5.1 superseded operations
+
+- Close a Fuse, CancelFuse or Receive that can never be applied once another block holds its account height at least 30 momentums deep. This frees a dead Fuse's lot, restarts recovery and releases the provider account.
+- Adopt another wallet's verified receive of a refund behind such a block, and upgrade journals to v16 and v17.
+
 ## Draft 0.5.1 random journal histories
 
 - Check seeded random histories against a model of payments, claims, lots and the account hold, including the paired-observer recovery path that had no packaged coverage.

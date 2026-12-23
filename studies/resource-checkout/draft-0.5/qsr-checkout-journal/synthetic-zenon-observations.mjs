@@ -148,6 +148,15 @@ export function projectFixtureBuyerReceive(view, incomingId, anchor) {
   });
 }
 
+/** Project one confirmed block of the provider account at the current anchor. */
+export function projectFixtureAccountBlock(observation, blockId, anchor) {
+  if (!matchesFixtureAnchor(observation, anchor) || observation.owner !== fixtureFuseProfile.owner || !isFixtureId(blockId)) return null;
+  const { id, accountHeight, momentumHeight } = observation.block ?? {};
+  if (id !== blockId || !Number.isSafeInteger(accountHeight) || accountHeight < 1 ||
+      !Number.isSafeInteger(momentumHeight) || momentumHeight < 1 || momentumHeight > anchor.height) return null;
+  return Object.freeze({ ...anchor, owner: observation.owner, block: Object.freeze({ id, accountHeight, momentumHeight }) });
+}
+
 export function normalizeFixtureObserverIds(ids) {
   if (!Array.isArray(ids) || ids.length !== 2 || !isFixtureId(ids[0]) ||
       !isFixtureId(ids[1]) || ids[0] === ids[1]) return null;
@@ -159,6 +168,7 @@ export function normalizeFixtureObserverIds(ids) {
 const agreements = new WeakMap();
 const projections = new Map([
   ['Fuse', normalizeFusion], ['CancelFuse', normalizeCancellation], ['BuyerReceive', projectFixtureBuyerReceive],
+  ['AccountBlock', projectFixtureAccountBlock],
 ]);
 
 export function createSyntheticAgreementReader({ operation, readFixtureAnchor, readers }) {

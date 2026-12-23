@@ -24,8 +24,8 @@ The journal tracks three things separately, so an open question about one does n
 | Record | Opens when | Closes when |
 | --- | --- | --- |
 | Customer claim | The payment is late or above twice the price, an overpaid order is delivered, or the delivery deadline passes without a verified delivery. With shortfall compensation enabled, also when the delivered Fuse becomes cancellable before the quoted height. | The original payout is confirmed. |
-| Committed lot | An accepted payment creates a job. | The deadline passes and no Fuse can have been signed, or the original QSR return is verified as spendable. |
-| Provider account hold | A Fuse or CancelFuse intent is created. | The Fuse is confirmed or times out without ever being cleared for signing. A cancellation holds the account until its return is spendable. |
+| Committed lot | An accepted payment creates a job. | The deadline passes and no Fuse can have been signed, the Fuse is superseded, or the original QSR return is verified as spendable. |
+| Provider account hold | A Fuse or CancelFuse intent is created. | The Fuse is confirmed, superseded, or times out without ever being cleared for signing. A cancellation holds the account until it is superseded or its return is spendable. |
 
 A claim that is still open does not delay reclaim, and a committed lot does not delay a refund. `readReconciliation()` reports the open claim as `stage` and the lot behind it as `lotStage`.
 
@@ -33,7 +33,19 @@ A claim that is still open does not delay reclaim, and a committed lot does not 
 
 The guarded provider profile records each grant of signing authority and refuses the first Fuse grant from the delivery deadline on. An intent that never received a grant, because the price rose or the account frontier moved, releases its lot and the provider account when it times out. After a grant both stay held, even if no signed payload was stored, and the original bytes can still be published after the deadline. If the process stops between the publication grant and the broadcast, the same bytes can be granted again while the observed account frontier has not moved. Once it moves, the journal grants nothing further and the original operation must be reconciled. Other policies do not record the grant, so a timeout never releases their unresolved Fuse.
 
-`snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Reopening upgrades v12 to v14 and v13 to v15 while retaining the original policy and records. Earlier ordinary versions migrate through the existing additions to v14. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
+### Superseded operations
+
+A foreign block, a lost signature or a crash can leave a Fuse, CancelFuse or Receive that will never be applied. `recordSupersededOperation()` closes it once that is proven. Another block must hold the account height that the operation needs, with at least 30 momentums on top. A younger block proves nothing. A node can still [replace an unconfirmed block](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/chain/account_pool.go#L104-L112) at the same height and [roll back up to 30 momentums](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/protocol/chain_bridge.go#L240-L243). After that it [refuses any other block at that height](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/chain/account_pool.go#L57-L61).
+
+| Operation | What follows |
+| --- | --- |
+| Fuse | The lot and the account are released. The customer's claim must already be recorded and stays payable. |
+| CancelFuse | A new cancellation may start under a new identity. |
+| Receive | A new receive may start on the current account frontier. If another wallet on the account already received the refund, that verified receive returns the lot instead. |
+
+If nothing holds the height yet, the operator can first publish any other block from the account. The closed operation keeps its identity, payload hash and evidence, and neither its identity nor its payload can be used again. The check needs a recorded account frontier. Policies without frontier checks cannot use it.
+
+`snapshot()` and `readReconciliation()` count expired but unswept unpaid reservations against available inventory. `expireQuote()` or a successful quote sweep releases them. Schema v12 was the ordinary fixture and v13 added provider Plasma accounting for databases created with that policy. Later versions keep that parity. Even versions are ordinary and odd versions account for provider Plasma. Reopening upgrades ordinary journals to v16 and provider journals to v17 while retaining the original policy and records. A historical settlement keeps its quoted amount for reconciliation. Its missing first-observation time cannot establish an automatic delivery timeout.
 
 ### Open design limits
 
@@ -43,7 +55,8 @@ These behaviors are known. Each needs a decision before a funded trial.
 - Quotes need no payment or proof of control. An unpaid quote can fill a reservation slot, or block the same beneficiary's quote for the same incoming send, until it expires. A gateway must limit quote requests.
 - An excess of any size stays an open claim, even when it is too small to pay out.
 - Lateness follows the first verified observation. An observer outage can make a Fuse that landed on time refundable.
-- A Fuse that was cleared for signing and then lost its account frontier or its signed bytes keeps its lot and the provider account held. The customer's claim is recorded, but the journal has no operation for the operator's resolution.
+- An operation that the account chain includes but the contract rejects stays unresolved. The journal has no operation that records a failed contract result.
+- The provider account must have one writer. The journal can adopt another wallet's receive of a refund, but not another writer's cancellation of a sold lot.
 
 ## Reproduce the two fixtures
 
@@ -72,11 +85,12 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Lightning checkout accounting | Twelve cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities and historical SQLite upgrade. |
 | Zenon Plasma controls | Eight cases cover price ceilings and recovery, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Journal guards | Five cases cover quote admission, single-use signing grants and payloads, reclaim eligibility, return identity reuse and observer agreement. |
-| Random journal histories | Five cases run 16 seeded histories that interleave orders with foreign account blocks, lost replies, clock jumps and reopens, with and without paired observers. After every step a small model checks payments, claims, refunds, lots and the account hold. Set `JOURNAL_HISTORY_OFFSET` to explore other seeds. |
+| Superseded operations | Six cases cover the required depth and account height, paired observers, retained claims, restarted cancellations and receives, adopted receives, and upgrades from v14 and v15. |
+| Random journal histories | Five cases run 16 seeded histories that interleave orders with foreign account blocks, lost replies, clock jumps and reopens, with and without paired observers. After every step a small model checks payments, claims, refunds, lots and the account hold. Every history must then wind down to an idle account with all stock returned. Set `JOURNAL_HISTORY_OFFSET` to explore other seeds. |
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 42 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 48 Node cases on pushes and pull requests. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

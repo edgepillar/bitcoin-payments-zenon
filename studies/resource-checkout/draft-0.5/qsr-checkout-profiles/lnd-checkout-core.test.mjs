@@ -348,6 +348,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       ALTER TABLE orders DROP COLUMN task_deadline_at;
       ALTER TABLE settlements DROP COLUMN paid_msat;
       ALTER TABLE settlements DROP COLUMN observed_at;
+      DROP TABLE superseded_operations;
       PRAGMA user_version = 12;
     `);
   } finally {
@@ -356,7 +357,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 14);
+  assert.equal(report.schemaVersion, 16);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);
