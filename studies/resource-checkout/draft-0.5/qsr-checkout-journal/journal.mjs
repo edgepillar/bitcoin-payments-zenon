@@ -950,6 +950,14 @@ class Journal {
     });
   }
 
+  /** List an invoice again whose cancellation was recorded by mistake. A canceled invoice never opens again. */
+  recordOpenInvoice(orderId) {
+    const order = this.#order(orderId);
+    const canceled = this.#db.prepare('SELECT 1 FROM canceled_invoices WHERE order_id = ?').get(orderId);
+    if (canceled) this.#write(() => this.#db.prepare('DELETE FROM canceled_invoices WHERE order_id = ?').run(orderId));
+    return order;
+  }
+
   /**
    * Record one settled invoice as a job or a claim. A settlement time that conflicts with the order or the journal
    * clock needs an operator's timeApprovalId. Such a payment is refunded and never delivered. A partial observation

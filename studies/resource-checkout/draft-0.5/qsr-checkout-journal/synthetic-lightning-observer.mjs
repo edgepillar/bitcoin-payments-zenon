@@ -17,7 +17,7 @@ function recordedOutcome({ orderId, job, liability }) {
  */
 export function createSyntheticLightningObserver({ journal, readFixtureInvoice, lndSecondPrecision = false }) {
   if (typeof journal?.readOrder !== 'function' ||
-      typeof journal?.recordCanceledInvoice !== 'function' ||
+      typeof journal?.recordCanceledInvoice !== 'function' || typeof journal?.recordOpenInvoice !== 'function' ||
       typeof journal?.acceptSettlement !== 'function' ||
       typeof readFixtureInvoice !== 'function') {
     throw new TypeError('A journal and a synchronous fixture reader are required');
@@ -51,6 +51,7 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
           return { status: 'not-settled', orderId, invoiceState: state };
         case 'open':
         case 'held':
+          journal.recordOpenInvoice(orderId);
           return { status: 'not-settled', orderId, invoiceState: state };
         case 'unknown':
           return { status: 'unobserved', orderId };

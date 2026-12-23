@@ -620,7 +620,8 @@ function createHistory(path, seed, terms) {
         windDown();
         check();
       } catch (error) {
-        throw new Error(`Seed ${seed} failed at step ${taken.length}: ${taken.slice(-6).join(', ')}`, { cause: error });
+        const [reason] = error.message.split('\n');
+        throw new Error(`Seed ${seed} failed at step ${taken.length} after ${taken.slice(-6).join(', ')}: ${reason}`, { cause: error });
       }
       return orders;
     },

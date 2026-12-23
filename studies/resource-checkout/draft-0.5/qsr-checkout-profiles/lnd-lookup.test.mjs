@@ -109,6 +109,13 @@ test('an unpaid invoice is never recorded as settled and stays listed until it i
   // The quote expires, but the invoice can still be paid.
   journal.expireQuote(orderId);
   assert.deepEqual([journal.snapshot().settlements, openInvoices()], [0, [orderId]]);
+  // A cancellation that was recorded by mistake is taken back when LND still shows the invoice.
+  for (const state of ['OPEN', 'ACCEPTED']) {
+    journal.recordCanceledInvoice(orderId);
+    assert.deepEqual(openInvoices(), []);
+    look({ state });
+    assert.deepEqual(openInvoices(), [orderId]);
+  }
   // LND can leave the total of a canceled hold invoice in place although every HTLC was returned.
   const returned = { state: 'CANCELED', amt_paid_msat: '5000', htlcs: [htlc('CANCELED', '5000'), htlc('FAILED', '5000')] };
   for (const attempt of ['first', 'repeated']) {

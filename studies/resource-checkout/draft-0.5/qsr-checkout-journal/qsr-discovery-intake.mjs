@@ -47,7 +47,8 @@ function customerEvidence(rows, offerPin) {
     adequateExistingRoute: 0, adequateFreeRoute: 0, unresolvedExistingRoutes: 0,
     exactOfferShown: 0, otherOfferShown: 0, offerNotShown: 0,
     declinedExactOffer: 0, undecidedExactOffer: 0, affirmativeExactOffer: 0,
-    unresolvedAlternativesAmongAffirmative: 0, subsidizedUnmetIntent: 0, unmetNeedAtExactPrice: 0,
+    unknownTaskAmongAffirmative: 0, unresolvedAlternativesAmongAffirmative: 0, subsidizedUnmetIntent: 0,
+    unmetNeedAtExactPrice: 0,
     unmetNeedFundingIntent: { 'existing-btc': 0, 'fiat-conversion': 0, unknown: 0 },
   };
   for (const row of rows) {
@@ -82,8 +83,10 @@ function customerEvidence(rows, offerPin) {
     if (choice === 'undecided') counts.undecidedExactOffer += 1;
     if (choice !== 'would-pay') continue;
     counts.affirmativeExactOffer += 1;
-    if (priorTask !== 'present' || adequate) continue;
-    if (unresolved) {
+    if (priorTask === 'absent' || adequate) continue;
+    if (priorTask === 'unknown') {
+      counts.unknownTaskAmongAffirmative += 1;
+    } else if (unresolved) {
       counts.unresolvedAlternativesAmongAffirmative += 1;
     } else if (fundingIntent === 'incentive') {
       counts.subsidizedUnmetIntent += 1;

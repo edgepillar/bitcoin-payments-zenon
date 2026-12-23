@@ -93,7 +93,7 @@ Three results wait until a rollback can no longer change them. The payout of an 
 | `inconsistent` | Stop and investigate. No sequence of journal calls should produce this. |
 | Provider account `held` | Finish the one open operation first. If another block holds its account height, use `recordSupersededOperation()`. |
 | An operation is refused with `frontier-unobserved` or `frontierUnobserved`, or `beginReturnReceive()` returns nothing for an open refund | The account frontier is missing or below a recorded block. Wait until the node has caught up. If a [rollback](#after-a-rollback) removed the block, publish it again or take its height with another one. |
-| Order in `openInvoices` | Observe its invoice until LND reports it as settled or canceled, even after the quote expired. A late payment is recorded only when it is observed. |
+| Order in `openInvoices` | Observe its invoice until LND reports it as settled or canceled, even after the quote expired. A late payment is recorded only when it is observed. An order whose cancellation was recorded by mistake returns to the list when its invoice is seen open. |
 | `settlement-time` from the Lightning observer | Repeat the observation first, because a Lightning clock that runs ahead clears by itself. If the conflict stays, confirm that the invoice belongs to the order and repeat the observation with a `timeApprovalId`. The payment is then refunded and not delivered. |
 
 After a crash during a write, open the journal once before reading a report. The report uses a read-only connection, which cannot roll the interrupted write back.
@@ -154,7 +154,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 86 Node cases on pushes and pull requests. A last step compares the number of passed cases with the [recorded count](evidence.json), so a suite cannot drop out unnoticed. Every run also explores 64 random histories on new seeds. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 86 Node cases on pushes and pull requests. A last step compares the number of passed cases with the [recorded count](evidence.json) and refuses a test file without any test, so a suite cannot drop out unnoticed. Every run also explores 64 random histories on new seeds. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

@@ -65,7 +65,7 @@ test('discovery intake counts unmet needs at one price and preserves alternative
       adequateExistingRoute: 2, adequateFreeRoute: 1, unresolvedExistingRoutes: 1,
       exactOfferShown: 9, otherOfferShown: 1, offerNotShown: 0,
       declinedExactOffer: 1, undecidedExactOffer: 0, affirmativeExactOffer: 8,
-      unresolvedAlternativesAmongAffirmative: 1, subsidizedUnmetIntent: 1, unmetNeedAtExactPrice: 3,
+      unknownTaskAmongAffirmative: 0, unresolvedAlternativesAmongAffirmative: 1, subsidizedUnmetIntent: 1, unmetNeedAtExactPrice: 3,
       unmetNeedFundingIntent: { 'existing-btc': 1, 'fiat-conversion': 1, unknown: 1 },
     },
     providers: {
@@ -121,6 +121,15 @@ test('discovery intake binds offer exposure and refuses repeated aliases or exce
   assert.deepEqual([absent.customers.interviews, absent.customers.exactOfferShown, absent.customers.offerNotShown], [2, 1, 1]);
   assert.deepEqual([absent.customers.unknownPriorTask, absent.customers.undecidedExactOffer], [1, 1]);
   assert.equal(absent.proposedDiscoveryFilter.countsMet, false);
+  // Who would pay without a recorded task may still count. Who has no task, or a route that already works, does not.
+  const affirmative = (priorTask, routes = unmetRoutes) => summarizeDiscovery({ ...input, customers: [customer('x', { priorTask, routes })] }).customers;
+  for (const [fields, unknown, unmet] of [
+    [['unknown'], 1, 0], [['absent'], 0, 0], [['present'], 0, 1], [['unknown', { ...unmetRoutes, sponsorship: 'adequate' }], 0, 0],
+    [['unknown', { ...unmetRoutes, sponsorship: 'unknown' }], 1, 0],
+  ]) {
+    const { unknownTaskAmongAffirmative, unmetNeedAtExactPrice } = affirmative(...fields);
+    assert.deepEqual([unknownTaskAmongAffirmative, unmetNeedAtExactPrice], [unknown, unmet], JSON.stringify(fields));
+  }
   assert.throws(() => summarizeDiscovery({ ...input, customers: [{ ...unshown, choice: 'would-pay' }] }), /choice disagree/);
   assert.throws(() => summarizeDiscovery({ ...input, providers: [provider('a', { offerSha256: null })] }), /offer that was shown/);
   assert.throws(() => summarizeDiscovery({ ...input, customers: [unshown, unshown] }), /repeated interview alias/);

@@ -1,5 +1,12 @@
 # Changelog
 
+## Draft 0.5.1 small gaps in the tools
+
+- Refuse a packaged test file without any test. Node counts such a file as one passing case, so two suites could have lost their only test unnoticed.
+- List an order again whose invoice was recorded as canceled by mistake, as soon as the invoice is seen open. A later payment could otherwise stay unnoticed.
+- Count affirmative customer answers whose task is unknown. Such a cohort used to look the same as one without the task.
+- Name the broken rule when a random history fails, not only its seed and last steps.
+
 ## Draft 0.5.1 final returns and account heights
 
 - Keep a returned lot committed until its receive is 30 momentums deep. A rollback could undo a return whose lot was already sold again, and nothing told the operator to look once more. A return that another wallet had received could not be undone at all. The account is still free as soon as the return is seen. Journals upgrade to v26 and v27, and the upgrade takes back a lot that was freed too early.

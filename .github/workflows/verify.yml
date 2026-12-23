@@ -113,9 +113,14 @@ jobs:
               "$STUDY_DIRECTORY/qsr-checkout-journal/journal-histories.test.mjs"
           done
 
-      # Node skips a listed test file that does not exist as long as another one does.
+      # Node skips a listed test file that does not exist as long as another one does. A file without any test counts as one
+      # passing case with the name of the file.
       - name: Check that every packaged case ran
         run: |
+          if grep -hE '^ok [0-9]+ - .*\.test\.mjs$' "$RUNNER_TEMP/discovery.tap" "$RUNNER_TEMP/sqlite.tap"; then
+            echo "A packaged test file contains no test"
+            exit 1
+          fi
           passed="$(cat "$RUNNER_TEMP/discovery.tap" "$RUNNER_TEMP/sqlite.tap" |
             awk '/^# pass [0-9]+$/ {sum += $3} END {print sum + 0}')"
           recorded="$(node -p '
