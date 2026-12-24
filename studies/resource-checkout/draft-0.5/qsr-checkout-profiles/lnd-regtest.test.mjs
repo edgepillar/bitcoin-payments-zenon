@@ -43,15 +43,24 @@ function replay(t, name) {
       approvalId: `fixture-approval-${index}`, destination: `fixture-destination-${index}`, payoutId: lndFixturePaymentId(payout.paymentHash),
     };
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
-    return payout.observations.map(({ at, payment }) => {
+    const { invoiceExpiresAt, closedChannels } = payout;
+    return payout.observations.map(({ at, payment, channels }) => {
       now = at;
       return createLndFixturePayoutObserver({
-        journal, clock: () => now, readFixtureLookup: () => payment && { network, issuer: receiver, payment },
-      }).observePayout({ ...approval, invoiceExpiresAt: payout.invoiceExpiresAt }).status;
+        journal, clock: () => now,
+        readFixtureLookup: ({ path }) => channels[path] ?? (payment && { network, issuer: receiver, payment }),
+      }).observePayout({ ...approval, invoiceExpiresAt, closedChannels }).status;
     });
   });
   assert.deepEqual(refunded, payouts.map((payout) => payout.observations.map(({ outcome }) => outcome)), 'A refund differs from the live run');
   owed.push(readReconciliation(path).paymentLiabilities.amountMsat);
+  // The one invoice that somebody paid again after the journal had recorded it.
+  if (name === 'exact') {
+    const { invoice } = cases.exact.paidAgain.check;
+    assert.deepEqual(createLndFixtureObserver({
+      journal, readFixtureLookup: () => ({ network, issuer: receiver, invoice }),
+    }).findLaterPayment(orderId), { status: 'collected-later', orderId, extraMsat: 500_000 });
+  }
   return {
     refunded, owed,
     states: observations.map(({ invoice }) => invoice?.state ?? null), last: outcomes.at(-1), paidMsat: paidMsat ?? null, inventory,
@@ -69,7 +78,9 @@ const settled = {
     refunded: [['payout-unknown', 'payout-failed-invoice-open', 'payout-failed'], ['payout-in-flight', 'payout-confirmed']],
     owed: ['1500000', '1500000', '0'],
   },
-  'part-lost': { refunded: [['payout-in-flight', 'payout-failed-invoice-open']], owed: ['300000', '300000'] },
+  'part-lost': {
+    refunded: [['payout-in-flight', 'payout-failed-invoice-open', 'payout-failed-channel-closed']], owed: ['300000', '300000'],
+  },
   'after-quote-expiry': { refunded: [['payout-in-flight', 'payout-partly-paid']], owed: ['500000', '500000'] },
   'part-lost-price-kept': { refunded: [['payout-confirmed']], owed: ['500000', '0'] },
   'claimed-on-chain': { refunded: [], owed: ['500000'] },
@@ -128,10 +139,16 @@ test('the record shows the traps that the page describes', () => {
   // Deleting a paid refund makes it look like one that was never sent.
   assert.equal(refunds.paid.after.status, 'SUCCEEDED');
   assert.deepEqual(refunds.paid.afterDelete, refunds.paid.before);
-  // LND refuses an ordinary second payment, but collects one that carries the preimage. The journal does not notice it.
-  assert.deepEqual(cases.exact.paidAgain, {
+  // LND refuses an ordinary second payment, but collects one that carries the preimage.
+  const { check, ...paidAgain } = cases.exact.paidAgain;
+  assert.equal(check.outcome.status, 'collected-later');
+  assert.deepEqual(paidAgain, {
     ordinary: { result: 'INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS', state: 'SETTLED', amt_paid_msat: '500000' },
     withPreimage: { result: 'SUCCEEDED', state: 'SETTLED', amt_paid_msat: '1000000' },
+  });
+  assert.deepEqual(recorded.refundInvoices, {
+    fitting: 'refund-ready', asksForMore: 'refund-wrong-amount', asksForNoAmount: 'refund-wrong-amount', expired: 'refund-invoice-expired',
+    paidBefore: 'refund-already-known', reusableAmp: 'refund-invoice-invalid',
   });
   // An unknown path looks like a missing invoice, except for its message.
   const { http, code, message } = recorded.credential.unknownPath;

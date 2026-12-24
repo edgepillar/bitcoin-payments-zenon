@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createJournal, readReconciliation } from '../qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import { lndFixturePaymentId } from './lnd-lookup.mjs';
-import { createLndFixturePayoutObserver } from './lnd-payout.mjs';
+import { checkLndFixtureRefundInvoice, createLndFixturePayoutObserver } from './lnd-payout.mjs';
 
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The payout cases require registered scratch files');
@@ -17,6 +17,16 @@ const amountMsat = 12_000;
 const noPreimage = '0'.repeat(64);
 const invoiceExpiresAt = 20_000;
 const invoiceClosedAt = invoiceExpiresAt + 60_000;
+
+/** Answers the lookups of channels. Every other lookup goes to `other`. */
+const withChannels = (other, { waiting = [], forced = [], closed = [] } = {}) => ({ method, path }) => {
+  const wrap = (points) => points.map((point) => ({ channel: { channel_point: point } }));
+  if (path === '/v1/channels/pending') {
+    return { network, issuer: receiver, pending: { waiting_close_channels: wrap(waiting), pending_force_closing_channels: wrap(forced) } };
+  }
+  if (path === '/v1/channels/closed') return { network, issuer: receiver, closed: { channels: closed.map((point) => ({ channel_point: point })) } };
+  return other({ method, path });
+};
 
 /** An order whose customer is owed the whole payment. */
 function claim(t, name) {
@@ -39,10 +49,11 @@ function claim(t, name) {
         payoutId: lndFixturePaymentId(sha256(preimage)),
       };
       assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
-      return { ...approval, invoiceExpiresAt };
+      return { ...approval, invoiceExpiresAt, closedChannels: ['old:0'] };
     },
-    observe: (approval, readFixtureLookup) =>
-      createLndFixturePayoutObserver({ journal, readFixtureLookup, clock: () => now }).observePayout(approval).status,
+    observe: (approval, other, channels = { closed: ['old:0'] }) => createLndFixturePayoutObserver({
+      journal, clock: () => now, readFixtureLookup: typeof channels === 'function' ? channels : withChannels(other, channels),
+    }).observePayout(approval).status,
     owed: () => readReconciliation(path).paymentLiabilities.amountMsat,
     paid: () => readReconciliation(path).compensationPaid.amountMsat,
   };
@@ -88,6 +99,7 @@ test('a refund that LND does not know stays open', (t) => {
   for (const wrong of [undefined, '20000', 20, 11_500]) {
     assert.throws(() => f.observe({ ...approval, invoiceExpiresAt: wrong }, () => null), /in milliseconds/);
   }
+  assert.throws(() => f.observe({ ...approval, closedChannels: undefined }, () => null), /channels that were closed before/);
   // Not even after the invoice expired, because a paid refund that was deleted from LND looks the same.
   f.time(invoiceClosedAt);
   assert.equal(f.observe(approval, () => null), 'payout-unknown');
@@ -170,4 +182,68 @@ test('a refund that was paid beside another one is reported as a conflict', (t) 
     [refused, first, 'payout-conflict'], [next, second, 'payout-confirmed'], [refused, first, 'payout-conflict'],
   ]) assert.equal(f.observe(refund, answer(preimage, 'SUCCEEDED')), status);
   assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
+});
+
+test('a failure is left to the operator when a channel closed after the check of the invoice', (t) => {
+  const f = claim(t, 'channel');
+  const preimage = 'fb'.repeat(32);
+  const approval = f.approve(1, preimage);
+  const failed = answer(preimage, 'FAILED');
+  f.time(invoiceClosedAt);
+  for (const channels of [{ waiting: ['new:1'] }, { forced: ['new:1'] }, { closed: ['old:0', 'new:1'] }, { waiting: ['old:0'], closed: ['new:0'] }]) {
+    assert.equal(f.observe(approval, failed, channels), 'payout-failed-channel-closed');
+  }
+  const broken = (change) => (lookup) => {
+    const response = withChannels(failed)(lookup);
+    return lookup.path.startsWith('/v1/channels') ? change(response) : response;
+  };
+  for (const change of [() => null, ({ pending, closed }) => ({ pending, closed }), (response) => ({ ...response, pending: {} }),
+    (response) => ({ ...response, closed: { channels: [{}] } })]) {
+    assert.equal(f.observe(approval, null, broken(change)), 'invalid-observation');
+  }
+  assert.equal(f.observe(approval, null, broken(() => { throw new Error('refused'); })), 'unavailable');
+  assert.equal(f.journal.readCompensation(orderId).payoutId, approval.payoutId);
+  // Without a new one the failure counts, wherever the old one is listed.
+  assert.equal(f.observe(approval, failed, { forced: ['old:0'] }), 'payout-failed');
+});
+
+test('a refund invoice is checked before its approval', () => {
+  const hash = sha256('fb'.repeat(32));
+  const decoded = { payment_hash: hash, num_msat: '12000', timestamp: '10', expiry: '10', features: { 9: {} } };
+  const check = ({ fields, payment = null, request = 'lnbcrt120n1fixture', now = 19_999, channels = { waiting: ['a:0'], forced: ['b:0'], closed: ['c:0'] }, envelope } = {}) =>
+    checkLndFixtureRefundInvoice({
+      paymentRequest: request, owedMsat: amountMsat, clock: () => now,
+      readFixtureLookup: withChannels(({ path }) => {
+        if (path === `/v1/payreq/${request}`) return fields === null ? null : { network, issuer: receiver, decoded: { ...decoded, ...fields }, ...envelope };
+        assert.match(path, /^\/v2\/router\/track\//);
+        return payment;
+      }, channels),
+    });
+  assert.deepEqual(check(), {
+    status: 'refund-ready', payoutId: lndFixturePaymentId(hash), invoiceExpiresAt: 20_000, closedChannels: ['a:0', 'b:0', 'c:0'],
+  });
+  for (const [options, status] of [
+    [{ now: 20_000 }, 'refund-invoice-expired'],
+    [{ fields: { num_msat: '12001' } }, 'refund-wrong-amount'],
+    [{ fields: { num_msat: '0' } }, 'refund-wrong-amount'],
+    [{ payment: answer('fb'.repeat(32), 'FAILED')() }, 'refund-already-known'],
+    [{ fields: null }, 'refund-invoice-invalid'],
+    [{ fields: { features: { 30: {} } } }, 'refund-invoice-invalid'],
+    [{ fields: { features: { 31: {} } } }, 'refund-invoice-invalid'],
+    [{ fields: { features: undefined } }, 'invalid-observation'],
+    [{ fields: { payment_hash: 'short' } }, 'invalid-observation'],
+    [{ fields: { expiry: undefined } }, 'invalid-observation'],
+    [{ envelope: { network: 'fixture-other-network' } }, 'invalid-observation'],
+    [{ envelope: { issuer: 'fixture-other-provider' } }, 'invalid-observation'],
+    // The customer must not be able to turn the text into another request.
+    ...['', 'lnbc1/../../channels', 'lnbc1?x=1', 'LNBC1', 'http', ['lnbc1']].map((request) => [{ request }, 'refund-invoice-invalid']),
+  ]) assert.equal(check(options).status, status, JSON.stringify(options));
+  assert.equal(checkLndFixtureRefundInvoice({
+    paymentRequest: 'lnbc1', owedMsat: amountMsat, clock: () => 0,
+    readFixtureLookup: ({ path }) => path.startsWith('/v1/payreq') ? { network, issuer: receiver, decoded } : null,
+  }).status, 'invalid-observation');
+  const refused = () => { throw new Error('refused'); };
+  assert.equal(checkLndFixtureRefundInvoice({
+    paymentRequest: 'lnbc1', owedMsat: amountMsat, clock: () => 0, readFixtureLookup: refused,
+  }).status, 'unavailable');
 });

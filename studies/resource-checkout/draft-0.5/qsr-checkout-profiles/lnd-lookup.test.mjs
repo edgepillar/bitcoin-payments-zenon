@@ -180,3 +180,30 @@ test('a canceled invoice that still collected the price is delivered', (t) => {
   }).observeOrder(orderId), { status: 'job-recorded', orderId, job: 'ready' });
   assert.equal(journal.readOrder(orderId).paidMsat, 7_500);
 });
+
+test('a payment that LND collects after the settlement is reported', (t) => {
+  const { journal, setTime } = createOrder(t, 'lnd-later');
+  setTime(11_800);
+  const look = (fields) => observer(journal, '11', fields).findLaterPayment(orderId);
+  assert.deepEqual(look(), { status: 'not-settled', orderId });
+  assert.equal(observer(journal, '11').observeOrder(orderId).status, 'job-recorded');
+  assert.deepEqual(look(), { status: 'nothing-later', orderId });
+  const twice = { amt_paid_msat: '10000', htlcs: [htlc('SETTLED', '5000'), htlc('SETTLED', '5000', '13')] };
+  assert.deepEqual(look(twice), { status: 'collected-later', orderId, extraMsat: 5_000 });
+  // The journal keeps the first payment, and an observation still reports only that one.
+  assert.equal(observer(journal, '11', twice).observeOrder(orderId).status, 'job-recorded');
+  assert.equal(journal.readOrder(orderId).paidMsat, 5_000);
+  for (const fields of [{ state: 'OPEN' }, { r_hash: 'other' }, { state: 'CANCELED', htlcs: [htlc('SETTLED', '2500')] }]) {
+    assert.equal(look(fields).status, 'invalid-observation');
+  }
+  assert.equal(createLndFixtureObserver({ journal, readFixtureLookup: () => null }).findLaterPayment(orderId).status, 'unobserved');
+  // Every reader has to answer for this invoice of this provider.
+  const answer = { paymentId, ...fixtureProfile, invoiceMsat: 5_000, state: 'settled', paidMsat: 10_000 };
+  const read = (readFixtureInvoice) => createSyntheticLightningObserver({ journal, readFixtureInvoice }).findLaterPayment(orderId).status;
+  assert.equal(read(() => answer), 'collected-later');
+  for (const wrong of [{ paymentId: 'fixture-other' }, { network: 'fixture-other' }, { receiver: 'fixture-other' }, { invoiceMsat: 1 }]) {
+    assert.equal(read(() => ({ ...answer, ...wrong })), 'invalid-observation');
+  }
+  assert.equal(read(() => { throw new Error('refused'); }), 'unavailable');
+  assert.equal(observer(journal, '11').findLaterPayment('fixture-lnd-other-order').status, 'unknown-order');
+});

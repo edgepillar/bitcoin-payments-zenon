@@ -23,28 +23,28 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
     throw new TypeError('A journal and a synchronous fixture reader are required');
   }
 
+  // The invoice of an order, or the status that says why there is none to rely on.
+  function readInvoice({ orderId, paymentId, createdAt, amountMsat }) {
+    let invoice;
+    try {
+      invoice = readFixtureInvoice(paymentId, createdAt);
+    } catch {
+      return { status: 'unavailable', orderId };
+    }
+    if (invoice === null || invoice === undefined) return { status: 'unobserved', orderId };
+    return invoice.paymentId === paymentId && invoice.network === fixtureProfile.network &&
+      invoice.receiver === fixtureProfile.receiver && invoice.invoiceMsat === amountMsat
+      ? { invoice } : { status: 'invalid-observation', orderId };
+  }
+
   return Object.freeze({
     observeOrder(orderId, { timeApprovalId } = {}) {
       const order = journal.readOrder(orderId);
       if (!order) return { status: 'unknown-order', orderId };
       if (order.settledAt !== null) return recordedOutcome(order);
-
-      let invoice;
-      try {
-        invoice = readFixtureInvoice(order.paymentId, order.createdAt);
-      } catch {
-        return { status: 'unavailable', orderId };
-      }
-      if (invoice === null || invoice === undefined) return { status: 'unobserved', orderId };
-      if (typeof invoice !== 'object' || Array.isArray(invoice)) {
-        return { status: 'invalid-observation', orderId };
-      }
-
-      const { paymentId, network, receiver, state, invoiceMsat, paidMsat, settledAt, partial = false } = invoice;
-      if (paymentId !== order.paymentId || network !== fixtureProfile.network ||
-          receiver !== fixtureProfile.receiver || invoiceMsat !== order.amountMsat) {
-        return { status: 'invalid-observation', orderId };
-      }
+      const { invoice, ...reason } = readInvoice(order);
+      if (!invoice) return reason;
+      const { paymentId, network, receiver, state, paidMsat, settledAt, partial = false } = invoice;
       switch (state) {
         case 'canceled':
           journal.recordCanceledInvoice(orderId);
@@ -77,6 +77,22 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
         if (error instanceof SettlementTimeError) return { status: 'invalid-observation', orderId, reason: 'settlement-time' };
         throw error;
       }
+    },
+
+    /**
+     * Compares a recorded settlement with what the invoice has collected by now. A paid invoice can be paid once more.
+     * The journal has no claim for that money, so this only reports it.
+     */
+    findLaterPayment(orderId) {
+      const order = journal.readOrder(orderId);
+      if (!order) return { status: 'unknown-order', orderId };
+      if (order.settledAt === null) return { status: 'not-settled', orderId };
+      const { invoice, ...reason } = readInvoice(order);
+      if (!invoice) return reason;
+      // Only a settled invoice reports an amount, so anything else gives NaN here.
+      const extraMsat = invoice.paidMsat - (order.paidMsat ?? order.amountMsat);
+      if (!Number.isSafeInteger(extraMsat) || extraMsat < 0) return { status: 'invalid-observation', orderId };
+      return extraMsat === 0 ? { status: 'nothing-later', orderId } : { status: 'collected-later', orderId, extraMsat };
     },
   });
 }

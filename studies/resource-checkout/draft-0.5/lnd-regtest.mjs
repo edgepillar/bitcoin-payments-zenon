@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 import { createJournal } from './qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from './qsr-checkout-journal/fixture-profiles.mjs';
 import { createLndFixtureObserver, lndFixturePaymentId } from './qsr-checkout-profiles/lnd-lookup.mjs';
-import { createLndFixturePayoutObserver, trackPath } from './qsr-checkout-profiles/lnd-payout.mjs';
+import { checkLndFixtureRefundInvoice, createLndFixturePayoutObserver, trackPath } from './qsr-checkout-profiles/lnd-payout.mjs';
 
 const [lndBinary, directory] = process.argv.slice(2);
 if (!lndBinary || !directory) throw new Error('Usage: node lnd-regtest.mjs <lnd binary> <new directory>');
@@ -202,6 +202,44 @@ const pick = (source, fields) => Object.fromEntries(fields.map((field) => {
   return [field, source[field]];
 }));
 
+// The readers ask for one answer after the other and cannot wait. So the answers are fetched first and handed over then.
+const domain = { network: fixtureProfile.network, issuer: fixtureProfile.receiver };
+const point = ({ channel_point }) => ({ channel_point });
+/** The channels of the provider that are closing or closed. */
+async function channelAnswers() {
+  const pending = await call('provider', 'GET', '/v1/channels/pending');
+  const { channels } = await call('provider', 'GET', '/v1/channels/closed');
+  const reduce = (list) => list.map(({ channel }) => ({ channel: point(channel) }));
+  return {
+    '/v1/channels/pending': { ...domain, pending: {
+      waiting_close_channels: reduce(pending.waiting_close_channels),
+      pending_force_closing_channels: reduce(pending.pending_force_closing_channels),
+    } },
+    '/v1/channels/closed': { ...domain, closed: { channels: channels.map(point) } },
+  };
+}
+const fromAnswers = (answers) => ({ method, path }) => {
+  assert.equal(method, 'GET');
+  assert.ok(path in answers, `Unexpected lookup ${path}`);
+  return answers[path];
+};
+/** What LND says about a payment, or null if it does not know one. */
+async function paymentAnswer(secret) {
+  const answer = await track('provider', secret);
+  if (!answer.payment && answer.message !== "payment isn't initiated") throw new Error(`Lookup failed: ${answer.message}`);
+  return answer.payment ? { ...domain, payment: reducePayment(answer.payment) } : null;
+}
+/** Check a refund invoice as an operator has to before the approval. */
+async function checkRefundInvoice({ hash }, { payment_request: paymentRequest }, owedMsat) {
+  const { payment_hash, num_msat, timestamp, expiry, features } = await call('provider', 'GET', `/v1/payreq/${paymentRequest}`);
+  return checkLndFixtureRefundInvoice({
+    paymentRequest, owedMsat, clock: Date.now, readFixtureLookup: fromAnswers({
+      [`/v1/payreq/${paymentRequest}`]: { ...domain, decoded: { payment_hash, num_msat, timestamp, expiry, features } },
+      [trackPath(payment_hash)]: await paymentAnswer({ hash: payment_hash ?? hash }), ...await channelAnswers(),
+    }),
+  });
+}
+
 const cases = {};
 /** Create the invoice first and the order second, so that a stop in between leaves only an invoice nobody knows. */
 async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, withoutInvoice = false } = {}) {
@@ -219,7 +257,8 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
   const record = { paymentHash: secret.hash, quoteLifetimeMs, createdAt: order.createdAt, observations: [] };
   cases[name] = record;
   let known;
-  async function observe() {
+  /** Ask LND for the invoice, and let `read` use the observer that answers from it. */
+  async function lookUp(read) {
     const response = await request('provider', 'GET', `/v1/invoice/${secret.hash}`);
     const body = await response.json();
     now = Date.now();
@@ -228,14 +267,13 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
     if (!missing && !response.ok) throw new Error(`Lookup failed: ${response.status} ${body.message}`);
     const invoice = missing ? null
       : { ...pick(body, invoiceFields), htlcs: body.htlcs.map((htlc) => pick(htlc, htlcFields)) };
-    const observer = createLndFixtureObserver({
-      journal,
-      readFixtureLookup(lookup) {
-        assert.deepEqual(lookup, { method: 'GET', path: `/v1/invoice/${secret.hash}` });
-        return invoice && { network: fixtureProfile.network, issuer: fixtureProfile.receiver, invoice };
-      },
-    });
-    const { orderId: _, ...outcome } = observer.observeOrder(orderId);
+    const { orderId: _, ...outcome } = read(createLndFixtureObserver({
+      journal, readFixtureLookup: fromAnswers({ [`/v1/invoice/${secret.hash}`]: invoice && { ...domain, invoice } }),
+    }));
+    return { invoice, outcome };
+  }
+  async function observe() {
+    const { invoice, outcome } = await lookUp((observer) => observer.observeOrder(orderId));
     const facts = JSON.stringify([invoice, outcome]);
     if (facts !== known) {
       known = facts;
@@ -250,18 +288,17 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
   async function approveRefund(terms = {}) {
     const { liability: reason, paidMsat: amountMsat, paymentId } = journal.readOrder(orderId);
     const refund = newSecret();
-    const { expiry = 600 } = terms;
-    const refundInvoice = await addInvoice('payer', refund, { ...terms, expiry, amount: amountMsat });
-    // LND's creation time has whole seconds, so the invoice was added in the second before this moment.
-    const invoiceExpiresAt = Date.now() + 1_000 * expiry;
+    const refundInvoice = await addInvoice('payer', refund, { ...terms, amount: amountMsat });
+    const { status: checked, payoutId, invoiceExpiresAt, closedChannels } = await checkRefundInvoice(refund, refundInvoice, amountMsat);
+    assert.equal(checked, 'refund-ready');
     record.payouts ??= [];
     const number = record.payouts.length + 1;
     const approval = {
       orderId, paymentId, amountMsat, network: fixtureProfile.network, provider: fixtureProfile.receiver, reason,
-      approvalId: `fixture-approval-${number}`, destination: `fixture-refund-invoice-${number}`, payoutId: lndFixturePaymentId(refund.hash),
+      approvalId: `fixture-approval-${number}`, destination: `fixture-refund-invoice-${number}`, payoutId,
     };
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
-    const payout = { paymentHash: refund.hash, amountMsat, reason, invoiceExpiresAt, observations: [] };
+    const payout = { paymentHash: refund.hash, amountMsat, reason, invoiceExpiresAt, closedChannels, observations: [] };
     record.payouts.push(payout);
     return {
       secret: refund,
@@ -277,20 +314,15 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
       },
       async observe() {
         now = Date.now();
-        const answer = await track('provider', refund);
-        if (!answer.payment && answer.message !== "payment isn't initiated") throw new Error(`Lookup failed: ${answer.message}`);
-        const payment = answer.payment ? reducePayment(answer.payment) : null;
+        const answer = await paymentAnswer(refund);
+        const payment = answer?.payment ?? null;
+        const channels = await channelAnswers();
         const { status } = createLndFixturePayoutObserver({
-          journal,
-          clock: () => now,
-          readFixtureLookup(lookup) {
-            assert.deepEqual(lookup, { method: 'GET', path: trackPath(refund.hash) });
-            return payment && { network: fixtureProfile.network, issuer: fixtureProfile.receiver, payment };
-          },
-        }).observePayout({ ...approval, invoiceExpiresAt });
+          journal, clock: () => now, readFixtureLookup: fromAnswers({ [trackPath(refund.hash)]: answer, ...channels }),
+        }).observePayout({ ...approval, invoiceExpiresAt, closedChannels });
         const last = payout.observations.at(-1);
         if (last?.outcome === status && last.payment?.failure_reason === payment?.failure_reason) return status;
-        payout.observations.push({ at: now, payment, outcome: status });
+        payout.observations.push({ at: now, payment, channels, outcome: status });
         say(`${name} refund ${number}`.padEnd(35), (payment ? `${payment.status} ${payment.failure_reason}` : 'no payment').padEnd(42), status);
         return status;
       },
@@ -298,6 +330,7 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
   }
   return {
     secret, invoice, observe, approveRefund,
+    findLaterPayment: () => lookUp((observer) => observer.findLaterPayment(orderId)),
     when: (state, limitMs) => until(`${name} is ${state}`, async () => (await observe()).invoice.state === state, limitMs),
   };
 }
@@ -354,6 +387,8 @@ async function customerPayments() {
     ordinary: await again(() => sendPart(direct, exact.secret, exact.invoice, price, price, 'hop')),
     // Whoever has the preimage can send it along, as in a payment without an invoice. LND was not told to accept those.
     withPreimage: await again(() => sendPart(direct, exact.secret, null, price, null, 'hop')),
+    // The journal's own check finds it.
+    check: await exact.findLaterPayment(),
   };
   await (await paid('two-parts', [200_000, 300_000])).when('SETTLED');
   await (await paid('below-price', [499_999])).observe();
@@ -420,6 +455,27 @@ async function lookupCredential() {
     payment: await answer(refused), refundLookup: await answer(await request('provider', 'GET', trackPath(secret.hash), undefined, macaroon)),
     unknownPath: await answer(await request('provider', 'GET', `/v1/invoices/${secret.hash}`)),
   };
+}
+
+/** Refund invoices that must not be approved, as LND decodes them. */
+async function refundInvoiceChecks() {
+  const out = {};
+  const check = async (name, secret, invoice, owedMsat = price) => {
+    out[name] = (await checkRefundInvoice(secret, invoice, owedMsat)).status;
+  };
+  const fresh = async (terms) => { const secret = newSecret(); return [secret, await addInvoice('payer', secret, terms)]; };
+  await check('fitting', ...await fresh());
+  await check('asksForMore', ...await fresh({ amount: 2 * price }));
+  await check('asksForNoAmount', ...await fresh({ amount: 0 }));
+  const short = await fresh({ expiry: 1 });
+  await sleep(2_100);
+  await check('expired', ...short);
+  const paid = await fresh();
+  await send('provider', paid[1]);
+  await check('paidBefore', ...paid);
+  await check('reusableAmp', {}, await call('payer', 'POST', '/v1/invoices', { value_msat: String(price), is_amp: true }));
+  say('refund invoices', JSON.stringify(out));
+  return out;
 }
 
 /** Refunds go from the provider to an invoice of the customer. */
@@ -583,7 +639,7 @@ async function lostChannel(claimant) {
 
 /** The customer collects a refund, but the provider's node never learns the preimage, and its channel closes. */
 async function lostReceipt(claimant) {
-  const refund = await claimant.approveRefund({ hold: true });
+  const refund = await claimant.approveRefund({ hold: true, expiry: 30 });
   inBackground(refund.send());
   await until('the refund arrives', async () => (await refund.askCustomer()).state === 'ACCEPTED');
   await refund.observe();
@@ -594,6 +650,7 @@ async function lostReceipt(claimant) {
   await startNode('provider');
   await forceClose('provider', 'hop');
   await mineUntil(async () => await refund.observe() !== 'payout-in-flight');
+  return refund;
 }
 
 /** LND can delete canceled invoices. That must never hide money that it kept. */
@@ -620,6 +677,7 @@ try {
   const { settleDelayMs, claimant, late } = await customerPayments();
   const failed = await refundFails(claimant);
   const credential = await lookupCredential();
+  const refundInvoices = await refundInvoiceChecks();
   const refundResults = await refunds();
   await refundSucceeds(claimant, failed);
   const { orders, blocks } = await lostChannel(late);
@@ -627,13 +685,15 @@ try {
   const kept = await orders['part-lost-price-kept'].approveRefund();
   await kept.send();
   await kept.observe();
-  await lostReceipt(orders['part-lost']);
+  const lost = await lostReceipt(orders['part-lost']);
   const afterCleanUp = await cleanUp(orders);
+  // Even after the invoice has expired, the failure must not open the claim, because a channel closed.
+  await until('the invoice of the lost refund is closed', async () => await lost.observe() !== 'payout-failed-invoice-open', 120_000);
   const { version } = await call('provider', 'GET', '/v1/getinfo');
   const { subversion } = await chain('getnetworkinfo');
   writeFileSync(join(root, 'lnd-regtest.json'), JSON.stringify({
     schema: 1, network: 'regtest', lnd: version, bitcoind: subversion, date: new Date().toISOString().slice(0, 10), priceMsat: price,
-    settleDelayMs, credential, blocksUntilFinal: blocks, afterCleanUp, refunds: refundResults, cases,
+    settleDelayMs, credential, blocksUntilFinal: blocks, afterCleanUp, refundInvoices, refunds: refundResults, cases,
   }, null, 1) + '\n');
   say('done');
 } finally {

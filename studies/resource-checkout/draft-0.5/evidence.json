@@ -85,7 +85,7 @@
         "input": "fixtures/provider-vm.json"
       },
       "lnd_timing": {
-        "cases": 7,
+        "cases": 8,
         "file": "qsr-checkout-profiles/lnd-lookup.test.mjs"
       },
       "lnd_regtest": {
@@ -94,7 +94,7 @@
         "input": "fixtures/lnd-regtest.json"
       },
       "lnd_payout": {
-        "cases": 6,
+        "cases": 8,
         "file": "qsr-checkout-profiles/lnd-payout.test.mjs"
       },
       "lnd_checkout_core": {

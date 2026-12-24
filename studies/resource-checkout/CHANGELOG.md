@@ -1,5 +1,11 @@
 # Changelog
 
+## Draft 0.5.1 refund rules in code
+
+- Check a refund invoice before it is approved. LND pays whatever an invoice asks for, so a wrong amount used to cost money and leave a claim that the journal could not close. The check also refuses an expired or reusable (AMP) invoice and one that LND already knows.
+- Leave a reported failure to the operator if a channel of the node closed since that check. The customer may have been paid, and a second refund would then cost the provider the money again.
+- Report a second payment of an invoice whose settlement is already recorded. The journal has no claim for such money.
+
 ## Draft 0.5.1 trial with real LND nodes
 
 - Run the LND adapter and the journal against three real LND v0.22.0-beta nodes on a private regtest network. The adapter never counted money that LND had not collected, even when a part was lost after the preimage was released, so it is unchanged. The script and the recorded answers are included, and CI replays them.
