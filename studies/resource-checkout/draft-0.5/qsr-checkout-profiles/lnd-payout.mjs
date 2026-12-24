@@ -3,8 +3,9 @@ import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import { PayoutConflictError } from '../qsr-checkout-journal/journal.mjs';
 import { lndFixturePaymentId, lookupHash } from './lnd-lookup.mjs';
 
-// LND refuses an expired invoice by its own clock, which may run behind this one.
-const expiryMarginMs = 60_000;
+// LND refuses an expired invoice by its own clock, which may run behind this one. It also reports a failure a moment before
+// it lists the channel that caused it. So a failure has to stand for this long, counted from both.
+const failureMarginMs = 60_000;
 const hex32 = /^[a-f0-9]{64}$/;
 const outcomes = new Map([
   ['INITIATED', 'in-flight'], ['IN_FLIGHT', 'in-flight'], ['SUCCEEDED', 'confirmed'], ['FAILED', 'failed'],
@@ -26,7 +27,8 @@ function trusted(response, field) {
 
 /** Every channel of the node that is closing or closed, or null if LND's answer is incomplete. */
 function closedChannels(readFixtureLookup) {
-  // In this order no channel is missed that moves from the first list to the second one in between.
+  // In this order no channel is missed that moves from the first list to the second one in between. A channel whose other
+  // side published an old state is in neither list until LND has punished that.
   const pending = trusted(readFixtureLookup({ method: 'GET', path: '/v1/channels/pending' }), 'pending');
   const closed = trusted(readFixtureLookup({ method: 'GET', path: '/v1/channels/closed' }), 'closed');
   // A missing list stays in here as an entry without a channel point.
@@ -37,13 +39,18 @@ function closedChannels(readFixtureLookup) {
 
 /**
  * Checks a refund invoice of the customer before it is approved. LND pays whatever an invoice asks for, and the journal
- * cannot close a claim with another amount. A `refund-ready` answer holds what the approval and observePayout() need.
+ * cannot close a claim with another amount. A `refund-ready` answer holds what the approval and observePayout() need. Save
+ * it before the approval. The invoice must live long enough to be paid, and not so long that a failed refund blocks the claim.
  */
-export function checkLndFixtureRefundInvoice({ paymentRequest, owedMsat, readFixtureLookup, clock }) {
-  // The customer supplies this text, and it becomes a part of the path.
-  if (typeof paymentRequest !== 'string' || !/^ln[a-z0-9]+$/.test(paymentRequest)) return { status: 'refund-invoice-invalid' };
+export function checkLndFixtureRefundInvoice({
+  paymentRequest, owedMsat, readFixtureLookup, clock, minLifetimeMs = 300_000, maxLifetimeMs = 86_400_000,
+}) {
+  // The customer supplies this text, and it becomes a part of the path. QR codes often hold it in capitals.
+  if (typeof paymentRequest !== 'string' || !/^(ln[a-z0-9]+|LN[A-Z0-9]+)$/.test(paymentRequest)) {
+    return { status: 'refund-invoice-invalid' };
+  }
   try {
-    const response = readFixtureLookup({ method: 'GET', path: `/v1/payreq/${paymentRequest}` });
+    const response = readFixtureLookup({ method: 'GET', path: `/v1/payreq/${paymentRequest.toLowerCase()}` });
     if (response === null || response === undefined) return { status: 'refund-invoice-invalid' };
     const decoded = trusted(response, 'decoded');
     const invoiceExpiresAt = 1_000 * (Number(decoded?.timestamp) + Number(decoded?.expiry));
@@ -53,7 +60,8 @@ export function checkLndFixtureRefundInvoice({ paymentRequest, owedMsat, readFix
     // A payment of an AMP invoice has a hash of its own, so the refund could not be found by the hash of the invoice.
     if (decoded.features[30] || decoded.features[31]) return { status: 'refund-invoice-invalid' };
     if (decoded.num_msat !== String(owedMsat)) return { status: 'refund-wrong-amount' };
-    if (clock() >= invoiceExpiresAt) return { status: 'refund-invoice-expired' };
+    const lifetimeMs = invoiceExpiresAt - clock();
+    if (lifetimeMs <= 0 || lifetimeMs < minLifetimeMs || lifetimeMs > maxLifetimeMs) return { status: 'refund-wrong-expiry' };
     const known = readFixtureLookup({ method: 'GET', path: trackPath(decoded.payment_hash) });
     if (known !== null && known !== undefined) return { status: 'refund-already-known' };
     const channels = closedChannels(readFixtureLookup);
@@ -73,11 +81,15 @@ export function checkLndFixtureRefundInvoice({ paymentRequest, owedMsat, readFix
  * nobody can pay the refund invoice any more. Even so, the customer may have been paid if a channel closed while the
  * refund was on its way. If it was a channel of this node, the failure is left to the operator. A channel between other
  * nodes stays invisible.
+ *
+ * The reader remembers when it first saw a failure. Keep one reader for as long as a refund is open. A new one starts to
+ * count again.
  */
 export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clock }) {
   if (typeof journal?.observeCompensation !== 'function' || typeof readFixtureLookup !== 'function' || typeof clock !== 'function') {
     throw new TypeError('A journal, a fixture lookup and a clock are required');
   }
+  const failedSince = new Map();
   return Object.freeze({
     /**
      * Takes the approval that beginCompensation() accepted, together with the invoiceExpiresAt and closedChannels that
@@ -105,12 +117,14 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       const payment = trusted(response, 'payment');
       const state = outcomes.get(payment?.status);
       if (state === undefined || payment.payment_hash !== hash) return result('invalid-observation');
+      if (state !== 'failed') failedSince.delete(payoutId);
       if (state === 'in-flight') {
         // Money on its way for anything but the open approval would be paid beside it.
         return result(journal.readCompensation(orderId)?.payoutId === payoutId ? 'payout-in-flight' : 'payout-conflict');
       }
       if (state === 'failed') {
-        if (askedAt < invoiceExpiresAt + expiryMarginMs) return result('payout-failed-invoice-open');
+        if (!failedSince.has(payoutId)) failedSince.set(payoutId, askedAt);
+        if (askedAt < Math.max(invoiceExpiresAt, failedSince.get(payoutId)) + failureMarginMs) return result('payout-failed-waiting');
         let closed;
         try {
           closed = closedChannels(readFixtureLookup);

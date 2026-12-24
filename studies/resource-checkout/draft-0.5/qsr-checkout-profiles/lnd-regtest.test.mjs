@@ -44,12 +44,15 @@ function replay(t, name) {
     };
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
     const { invoiceExpiresAt, closedChannels } = payout;
-    return payout.observations.map(({ at, payment, channels }) => {
-      now = at;
-      return createLndFixturePayoutObserver({
-        journal, clock: () => now,
-        readFixtureLookup: ({ path }) => channels[path] ?? (payment && { network, issuer: receiver, payment }),
-      }).observePayout({ ...approval, invoiceExpiresAt, closedChannels }).status;
+    let current;
+    const reader = createLndFixturePayoutObserver({
+      journal, clock: () => now,
+      readFixtureLookup: ({ path }) => current.channels[path] ?? (current.payment && { network, issuer: receiver, payment: current.payment }),
+    });
+    return payout.observations.map((observation) => {
+      current = observation;
+      now = observation.at;
+      return reader.observePayout({ ...approval, invoiceExpiresAt, closedChannels }).status;
     });
   });
   assert.deepEqual(refunded, payouts.map((payout) => payout.observations.map(({ outcome }) => outcome)), 'A refund differs from the live run');
@@ -75,11 +78,11 @@ const unpaid = (invoiceState) => ({ status: 'not-settled', invoiceState });
 // What became of each approved refund, and what the customer was owed before each approval and at the end.
 const settled = {
   'above-double': {
-    refunded: [['payout-unknown', 'payout-failed-invoice-open', 'payout-failed'], ['payout-in-flight', 'payout-confirmed']],
+    refunded: [['payout-unknown', 'payout-failed-waiting', 'payout-failed'], ['payout-in-flight', 'payout-confirmed']],
     owed: ['1500000', '1500000', '0'],
   },
   'part-lost': {
-    refunded: [['payout-in-flight', 'payout-failed-invoice-open', 'payout-failed-channel-closed']], owed: ['300000', '300000'],
+    refunded: [['payout-in-flight', 'payout-failed-waiting', 'payout-failed-channel-closed']], owed: ['300000', '300000'],
   },
   'after-quote-expiry': { refunded: [['payout-in-flight', 'payout-partly-paid']], owed: ['500000', '500000'] },
   'part-lost-price-kept': { refunded: [['payout-confirmed']], owed: ['500000', '0'] },
@@ -147,8 +150,8 @@ test('the record shows the traps that the page describes', () => {
     withPreimage: { result: 'SUCCEEDED', state: 'SETTLED', amt_paid_msat: '1000000' },
   });
   assert.deepEqual(recorded.refundInvoices, {
-    fitting: 'refund-ready', asksForMore: 'refund-wrong-amount', asksForNoAmount: 'refund-wrong-amount', expired: 'refund-invoice-expired',
-    paidBefore: 'refund-already-known', reusableAmp: 'refund-invoice-invalid',
+    fitting: 'refund-ready', asksForMore: 'refund-wrong-amount', asksForNoAmount: 'refund-wrong-amount', expired: 'refund-wrong-expiry',
+    livesForAYear: 'refund-wrong-expiry', paidBefore: 'refund-already-known', reusableAmp: 'refund-invoice-invalid',
   });
   // An unknown path looks like a missing invoice, except for its message.
   const { http, code, message } = recorded.credential.unknownPath;

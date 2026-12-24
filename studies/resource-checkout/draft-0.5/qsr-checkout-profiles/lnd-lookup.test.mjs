@@ -182,6 +182,15 @@ test('a canceled invoice that still collected the price is delivered', (t) => {
 });
 
 test('a payment that LND collects after the settlement is reported', (t) => {
+  // The comparison is with what was recorded, not with the price.
+  for (const [name, state, first] of [['lnd-later-excess', 'SETTLED', '7500'], ['lnd-later-kept', 'CANCELED', '2500']]) {
+    const f = createOrder(t, name);
+    f.setTime(11_800);
+    const look = (...amounts) => observer(f.journal, '11', { state, htlcs: amounts.map((amount) => htlc('SETTLED', amount)) });
+    assert.notEqual(look(first).observeOrder(orderId).status, 'invalid-observation');
+    assert.equal(look(first).findLaterPayment(orderId).status, 'nothing-later');
+    assert.equal(look(first, '5000').findLaterPayment(orderId).extraMsat, 5_000);
+  }
   const { journal, setTime } = createOrder(t, 'lnd-later');
   setTime(11_800);
   const look = (fields) => observer(journal, '11', fields).findLaterPayment(orderId);

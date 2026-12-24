@@ -230,10 +230,10 @@ async function paymentAnswer(secret) {
   return answer.payment ? { ...domain, payment: reducePayment(answer.payment) } : null;
 }
 /** Check a refund invoice as an operator has to before the approval. */
-async function checkRefundInvoice({ hash }, { payment_request: paymentRequest }, owedMsat) {
+async function checkRefundInvoice({ hash }, { payment_request: paymentRequest }, owedMsat, limits = {}) {
   const { payment_hash, num_msat, timestamp, expiry, features } = await call('provider', 'GET', `/v1/payreq/${paymentRequest}`);
   return checkLndFixtureRefundInvoice({
-    paymentRequest, owedMsat, clock: Date.now, readFixtureLookup: fromAnswers({
+    paymentRequest, owedMsat, clock: Date.now, ...limits, readFixtureLookup: fromAnswers({
       [`/v1/payreq/${paymentRequest}`]: { ...domain, decoded: { payment_hash, num_msat, timestamp, expiry, features } },
       [trackPath(payment_hash)]: await paymentAnswer({ hash: payment_hash ?? hash }), ...await channelAnswers(),
     }),
@@ -289,7 +289,8 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
     const { liability: reason, paidMsat: amountMsat, paymentId } = journal.readOrder(orderId);
     const refund = newSecret();
     const refundInvoice = await addInvoice('payer', refund, { ...terms, amount: amountMsat });
-    const { status: checked, payoutId, invoiceExpiresAt, closedChannels } = await checkRefundInvoice(refund, refundInvoice, amountMsat);
+    const { status: checked, payoutId, invoiceExpiresAt, closedChannels } = await checkRefundInvoice(
+      refund, refundInvoice, amountMsat, { minLifetimeMs: 0 }); // The trial cannot wait for five minutes.
     assert.equal(checked, 'refund-ready');
     record.payouts ??= [];
     const number = record.payouts.length + 1;
@@ -300,6 +301,8 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
     const payout = { paymentHash: refund.hash, amountMsat, reason, invoiceExpiresAt, closedChannels, observations: [] };
     record.payouts.push(payout);
+    let answers;
+    const reader = createLndFixturePayoutObserver({ journal, clock: () => now, readFixtureLookup: (lookup) => fromAnswers(answers)(lookup) });
     return {
       secret: refund,
       send: (fields) => send('provider', refundInvoice, fields),
@@ -317,9 +320,8 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
         const answer = await paymentAnswer(refund);
         const payment = answer?.payment ?? null;
         const channels = await channelAnswers();
-        const { status } = createLndFixturePayoutObserver({
-          journal, clock: () => now, readFixtureLookup: fromAnswers({ [trackPath(refund.hash)]: answer, ...channels }),
-        }).observePayout({ ...approval, invoiceExpiresAt, closedChannels });
+        answers = { [trackPath(refund.hash)]: answer, ...channels };
+        const { status } = reader.observePayout({ ...approval, invoiceExpiresAt, closedChannels });
         const last = payout.observations.at(-1);
         if (last?.outcome === status && last.payment?.failure_reason === payment?.failure_reason) return status;
         payout.observations.push({ at: now, payment, channels, outcome: status });
@@ -470,6 +472,7 @@ async function refundInvoiceChecks() {
   const short = await fresh({ expiry: 1 });
   await sleep(2_100);
   await check('expired', ...short);
+  await check('livesForAYear', ...await fresh({ expiry: 31_536_000 }));
   const paid = await fresh();
   await send('provider', paid[1]);
   await check('paidBefore', ...paid);
@@ -688,7 +691,7 @@ try {
   const lost = await lostReceipt(orders['part-lost']);
   const afterCleanUp = await cleanUp(orders);
   // Even after the invoice has expired, the failure must not open the claim, because a channel closed.
-  await until('the invoice of the lost refund is closed', async () => await lost.observe() !== 'payout-failed-invoice-open', 120_000);
+  await until('the invoice of the lost refund is closed', async () => await lost.observe() !== 'payout-failed-waiting', 120_000);
   const { version } = await call('provider', 'GET', '/v1/getinfo');
   const { subversion } = await chain('getnetworkinfo');
   writeFileSync(join(root, 'lnd-regtest.json'), JSON.stringify({

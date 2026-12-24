@@ -2,8 +2,8 @@
 
 ## Draft 0.5.1 refund rules in code
 
-- Check a refund invoice before it is approved. LND pays whatever an invoice asks for, so a wrong amount used to cost money and leave a claim that the journal could not close. The check also refuses an expired or reusable (AMP) invoice and one that LND already knows.
-- Leave a reported failure to the operator if a channel of the node closed since that check. The customer may have been paid, and a second refund would then cost the provider the money again.
+- Check a refund invoice before it is approved. LND pays whatever an invoice asks for, so a wrong amount used to cost money and leave a claim that the journal could not close. The check also refuses a reusable (AMP) invoice, one that LND already knows, and one that expires too soon or too late.
+- Leave a reported failure to the operator if a channel of the node closed since that check. The customer may have been paid, and a second refund could then cost the provider the money again. The failure also has to stand for a minute, because LND can report it before it lists the channel.
 - Report a second payment of an invoice whose settlement is already recorded. The journal has no claim for such money.
 
 ## Draft 0.5.1 trial with real LND nodes

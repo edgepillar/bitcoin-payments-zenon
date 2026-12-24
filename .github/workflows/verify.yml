@@ -72,7 +72,7 @@ jobs:
           set -o pipefail
           scratch="$(mktemp -d "$RUNNER_TEMP/draft-05-replay.XXXXXX")"
           cp -- "$STUDY_DIRECTORY/fixtures/provider-vm.json" "$scratch/provider-vm.json"
-          for file in lnd-{same-second,same-second-expiry,unpaid,canceled,pending-duplicate,retained,collected,later} provider-vm-replay \
+          for file in lnd-{same-second,same-second-expiry,unpaid,canceled,pending-duplicate,retained,collected,later,later-excess,later-kept} provider-vm-replay \
             lnd-regtest-{no-invoice,exact,two-parts,below-price,excess,above-double,after-quote-expiry,unpaid,one-part-missing} \
             lnd-regtest-{hold-canceled,part-lost,part-lost-price-kept,all-lost,claimed-on-chain} \
             lnd-payout-{status,unknown,mismatch,failed,twice,partial,channel} \
