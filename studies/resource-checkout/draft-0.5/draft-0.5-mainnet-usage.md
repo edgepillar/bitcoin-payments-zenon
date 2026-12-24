@@ -29,19 +29,19 @@ Each of the 124 sends had one outcome. The card's ten minutes start when the sen
 
 These are upper limits. A late receive often just means that nobody opened the wallet.
 
-| What counts as the task | Cases in 90 days | Accounts | In the last 30 days |
+| What counts as the task | Cases in 90 days | Accounts | Accounts in days 1 to 30, 31 to 60, 61 to 90 |
 | --- | ---: | ---: | ---: |
-| ZNN from another account, not received in time with fused QSR | 59 | 31 | 4 cases, 4 accounts |
-| Any ZNN receive, also of rewards, with proof of work or after ten minutes | 471 | 272 | 64 cases, 37 accounts |
+| ZNN from another account, not received in time with fused QSR | 59 | 31 | 9, 20, 4 |
+| Any ZNN receive, also of rewards, with proof of work or after ten minutes | 471 | 272 | 210, 74, 37 |
 
-The second row is the wider definition that was written down before the blocks were read. It includes what contracts pay out, such as rewards, where nobody may be waiting for the receive. The first row was added afterwards, because it is closer to the card.
+The second row is the wider definition that was written down before the blocks were read. It includes what contracts pay out, such as rewards, where nobody may be waiting for the receive. It counts receives, so it leaves out ZNN that nobody has collected yet. With that it would be 522 cases and 303 accounts. The first row was added afterwards, because it is closer to the card.
 
 At 500 sats each, the first row would have brought in 29,500 sats in 90 days and the second 235,500. That is about 19 and 151 USD at the [price assumed for the card](draft-0.5-discovery-appendix.md#fixed-offer-economics-and-decision-gates).
 
 ## The free routes
 
 - **Proof of work is built in.** The [Dart SDK](https://github.com/zenon-network/znn_sdk_dart/blob/9ea99f493a21ab1e976ab3441125d2932dab0ef9/lib/src/utils/block.dart#L134-L160) computes it without being asked when an account lacks Plasma. Of the 26 sends between accounts that were received that way, 18 were received in time.
-- **Proof of work is not common either.** It was used for 600 sends and receives of any kind by 245 accounts. In the last 30 days 17 accounts used it.
+- **Many accounts use it, but rarely.** 245 of the 636 accounts used proof of work, for 3% of all sends and receives. In the last 30 days it was 17 of 169 accounts.
 - **Frequent senders already have fused QSR.** Ten accounts signed 59% of all sends, and none of these used proof of work.
 - **Few fusions happen at all.** There were 28, of which 25 were for another account. They came from seven providers, and one of them made 60%.
 
@@ -56,13 +56,13 @@ The study asked others for [this measurement](https://github.com/edgepillar/bitc
 | CancelFuse until the QSR is spendable again | About a minute in the fastest case |
 | Whole cycle from debit to spendable | 18 hours in the fastest of 19 complete cycles |
 
-Most of the 19 cycles took days or weeks, because the owners canceled or collected late. That says little about providers in general, since 15 of them belong to one owner. Fusions that were still running are not included.
+Most of the 19 cycles took days or weeks, because the owners canceled or collected late. That says little about providers in general, since 15 of them belong to one owner. Fusions that were still running, and cancellations of a Fuse from before the window, are not included.
 
 A momentum took 11 seconds on average until 14 November and has taken 15 since then. The 30 momentums before a lot is free again took 5.7 minutes in the median and at most 14.3.
 
 ## What follows for the study
 
-- **Pilot:** the [plan](../docs/experiment-plan.md#a-bounded-feasibility-pilot) wants at least ten paying participants within 30 days. In the last 30 days five accounts were sent ZNN by another account, and 37 fall under the widest reading. Ten payers look out of reach on today's network. The busiest 30 days had 27 recipients.
+- **Pilot:** the [plan](../docs/experiment-plan.md#a-bounded-feasibility-pilot) wants at least ten paying participants within 30 days. In the last 30 days five accounts were sent ZNN by another account, and 37 fall under the wider reading. Ten payers look out of reach at that level. Earlier months were busier, with up to 27 and 210 accounts, so the count should be repeated before a final decision on a pilot.
 - **Interviews:** they stay useful, because only people can describe a need that never reaches the chain.
 - **Development:** more work on this checkout should wait for such a need or for a much busier network. The Lightning recovery cases are useful without the card.
 

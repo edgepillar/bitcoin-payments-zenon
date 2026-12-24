@@ -88,6 +88,8 @@ def fetch(nodes, cache, low, high):
             for attempt in range(6):
                 try:
                     page = call(node, "ledger.getDetailedMomentumsByHeight", [first, count])["list"]
+                    if len(page) != count:
+                        raise RuntimeError(f"{node} is behind the requested range")
                     break
                 except (OSError, RuntimeError, ValueError):
                     time.sleep(2 * (attempt + 1))

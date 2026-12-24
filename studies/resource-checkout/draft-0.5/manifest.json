@@ -44,8 +44,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md",
-      "bytes": 5905,
-      "sha256": "45b5be44f3df982b212b24c96822ecfdc390e95be2622dfdfe64674c7c70ab58"
+      "bytes": 6181,
+      "sha256": "73130338b04b327b1252983d2d043da8d9b907669365f645a594dd6554eb502a"
     },
     {
       "bytes": 8103,
@@ -64,8 +64,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/mainnet-usage.py",
-      "bytes": 15014,
-      "sha256": "c9cf4b46ec78924482d03e142a5c2f2eb27e44923115f67ed4ced8d9967f32ca"
+      "bytes": 15141,
+      "sha256": "9accb5f8b8b84f85310b36df400905d31e1edf0febbfb9a2155a3c9745e82d9b"
     },
     {
       "bytes": 967,
