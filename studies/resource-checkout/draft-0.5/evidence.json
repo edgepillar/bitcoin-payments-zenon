@@ -98,7 +98,7 @@
         "file": "qsr-checkout-profiles/lnd-payout.test.mjs"
       },
       "lnd_checkout_core": {
-        "cases": 19,
+        "cases": 20,
         "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"
       },
       "zenon_plasma_controls": {

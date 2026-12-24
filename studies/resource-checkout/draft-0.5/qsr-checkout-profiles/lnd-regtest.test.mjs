@@ -153,8 +153,8 @@ test('the record shows the traps that the page describes', () => {
   assert.equal(refunds.paid.after.status, 'SUCCEEDED');
   assert.deepEqual(refunds.paid.afterDelete, refunds.paid.before);
   // LND refuses an ordinary second payment, but collects one that carries the preimage.
-  const { check, ...paidAgain } = cases.exact.paidAgain;
-  assert.equal(check.outcome.status, 'collected-later');
+  const { check, recorded: owed, ...paidAgain } = cases.exact.paidAgain;
+  assert.deepEqual([check.outcome.status, owed], ['collected-later', { status: 'recorded-later', extraMsat: 500_000 }]);
   assert.deepEqual(paidAgain, {
     ordinary: { result: 'INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS', state: 'SETTLED', amt_paid_msat: '500000' },
     withPreimage: { result: 'SUCCEEDED', state: 'SETTLED', amt_paid_msat: '1000000' },

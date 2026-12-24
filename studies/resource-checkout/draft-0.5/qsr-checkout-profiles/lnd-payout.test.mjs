@@ -60,6 +60,12 @@ function claim(t, name) {
       return reader.observePayout(approval);
     },
     observe(...answers) { return this.read(...answers).status; },
+    failFirstIsKnown(approval, preimage) {
+      for (const time of [invoiceExpiresAt, invoiceClosedAt]) {
+        now = time;
+        assert.equal(this.observe(approval, answer(preimage, 'FAILED')), 'payout-partly-paid');
+      }
+    },
     /** Let the reader see the failure once, long enough before its invoice closes. */
     failFirst(approval, preimage) {
       now = invoiceExpiresAt;
@@ -158,6 +164,8 @@ test('a refund that lost a part is not confirmed', (t) => {
   assert.equal(collectedMsat, 7_000);
   f.journal.recordPartialPayout(orderId, { payoutId: approval.payoutId, receiptId, collectedMsat, decisionId: 'fixture-payout-decision' });
   assert.deepEqual([f.owed(), f.paid()], ['5000', '7000']);
+  // LND can still call this refund failed, and that no longer matters.
+  f.failFirstIsKnown(approval, preimage);
   const second = 'fc'.repeat(32);
   const rest = f.approve(2, second, { amountMsat: 5_000 });
   const paid = { value_msat: '5000', htlcs: [part('FAILED', 5_000), part('SUCCEEDED', 2_000), part('SUCCEEDED', 3_000)] };
@@ -223,9 +231,15 @@ test('a refund that was paid beside another one is reported as a conflict', (t) 
   assert.equal(f.observe(refused, answer(first, 'IN_FLIGHT')), 'payout-conflict');
   const next = f.approve(2, second);
   assert.equal(f.observe(refused, answer(first, 'IN_FLIGHT')), 'payout-conflict');
+  // A part of the first refund is a conflict as well, because the second one was approved in full.
+  const partly = { htlcs: [part('SUCCEEDED', 7_000)] };
+  assert.equal(f.observe(refused, answer(first, 'SUCCEEDED', partly)), 'payout-conflict');
   for (const [refund, preimage, status] of [
     [refused, first, 'payout-conflict'], [next, second, 'payout-confirmed'], [refused, first, 'payout-conflict'],
   ]) assert.equal(f.observe(refund, answer(preimage, 'SUCCEEDED')), status);
+  assert.equal(f.observe(refused, answer(first, 'SUCCEEDED', partly)), 'payout-conflict');
+  // An operator confirmed the second one, although LND knows only a part of it.
+  assert.equal(f.observe(next, answer(second, 'SUCCEEDED', partly)), 'payout-confirmed');
   assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
 });
 

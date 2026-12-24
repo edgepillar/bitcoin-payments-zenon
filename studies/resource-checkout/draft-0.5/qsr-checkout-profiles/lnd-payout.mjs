@@ -119,10 +119,11 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       const state = outcomes.get(payment?.status);
       if (state === undefined || payment.payment_hash !== hash) return result('invalid-observation');
       if (state !== 'failed') failedSince.delete(payoutId);
-      if (state === 'in-flight') {
-        // Money on its way for anything but the open approval would be paid beside it.
-        return result(journal.readPayout(orderId, payoutId) === null ? 'payout-conflict' : 'payout-in-flight');
-      }
+      const known = journal.readPayoutStatus(orderId, payoutId);
+      // Money on its way for anything but the open approval would be paid beside it.
+      if (state === 'in-flight') return result(['open', 'paid'].includes(known?.status) ? 'payout-in-flight' : 'payout-conflict');
+      // An operator already recorded what the customer collected, although LND calls the refund failed.
+      if (state === 'failed' && known?.status === 'partly-paid') return result('payout-partly-paid');
       if (state === 'failed') {
         if (!failedSince.has(payoutId)) failedSince.set(payoutId, askedAt);
         if (askedAt < Math.max(invoiceExpiresAt, failedSince.get(payoutId)) + failureMarginMs) return result('payout-failed-waiting');
@@ -148,9 +149,11 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         const collected = collectedMsat(payment);
         if (!Number.isSafeInteger(collected)) return result('invalid-observation');
         observation.receiptId = lndFixturePaymentId(preimage);
-        // Ask the customer what arrived. Then recordPartialPayout() keeps the rest owed.
         if (collected < observation.amountMsat) {
-          return { ...result('payout-partly-paid'), collectedMsat: collected, receiptId: observation.receiptId };
+          // Ask the customer what arrived. Then recordPartialPayout() keeps the rest owed, unless another refund was approved.
+          if (known?.status === 'paid') return result('payout-confirmed');
+          const recordable = ['open', 'partly-paid'].includes(known?.status) || known?.replaceable === true;
+          return { ...result(recordable ? 'payout-partly-paid' : 'payout-conflict'), collectedMsat: collected, receiptId: observation.receiptId };
         }
       }
       let recorded;

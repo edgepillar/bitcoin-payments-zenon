@@ -3,18 +3,18 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fixtureCancelFuseProfile, fixtureProfile } from './fixture-profiles.mjs';
-import { createJournal, readReconciliation, reopenJournal } from './journal.mjs';
+import { createJournal, PayoutConflictError, readReconciliation, reopenJournal } from './journal.mjs';
 import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
 
 // Random histories interleave several orders with foreign account blocks, chain rollbacks, Plasma price moves, lost
-// replies, failed and partial payouts, second payments, clock jumps and reopens on two replicas of one journal. After every
-// step the journal must agree with a small model of what really happened. At the end every history must wind down to an idle
+// replies, failed and partial payouts, refunds that arrive after all, second payments, clock jumps and reopens on two
+// replicas of one journal. After every step the journal must agree with a small model of what really happened. At the end every history must wind down to an idle
 // account with all of its stock back. Set JOURNAL_HISTORY_OFFSET to explore other seeds. A failure names its seed and last
-// steps. The packaged seeds were picked from 576 histories, so that at least three reach every kind of outcome. A change to
+// steps. The packaged seeds were picked from 384 histories, so that at least two reach every kind of outcome. A change to
 // the model may need other ones.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-const packagedSeeds = [1713, 2066, 2227, 2004, 1605, 1766, 1607, 2024, 2233, 1610, 2043, 1628, 1741, 1614, 1615, 1616];
+const packagedSeeds = [3001, 3162, 3291, 3180, 3005, 3022, 3007, 3088, 3105, 3090, 3011, 3156, 3013, 3014, 3063, 3016];
 const offset = process.env.JOURNAL_HISTORY_OFFSET;
 const seedOf = (number) => (offset === undefined ? packagedSeeds[number - 1] : Number(offset) + number);
 const steps = 90;
@@ -37,7 +37,7 @@ const refusals = new RegExp(['account held', 'admission refused', 'no time for d
   'out of date'].join('|'));
 const weights = {
   quote: 4, settle: 4, cancelInvoice: 1, begin: 5, replace: 2, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
-  payAgain: 2, refundAgain: 3, supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
+  payAgain: 2, refundAgain: 3, arrive: 2, supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
 };
 const plan = Object.entries(weights).flatMap(([name, weight]) => Array(weight).fill(name));
 
@@ -227,6 +227,34 @@ function createHistory(path, seed, terms) {
       assert.equal(journal.recordPartialPayout(claim.orderId, part).collectedMsat, collectedMsat);
     }
     return collectedMsat;
+  }
+
+  // A refund that was recorded as failed can still turn out to have arrived.
+  const lose = (order, claim) => { order.lost = [...(order.lost ?? []), claim]; };
+  function arrive(order) {
+    const claim = pick(order.lost);
+    const again = claim.reason === 'paid-again';
+    const record = journal.readOrder(order.orderId);
+    const owes = again ? order.again.owed : owed(order, record);
+    const approved = (again ? order.again : order).approval !== undefined;
+    const all = chance(0.5) || claim.amountMsat === 1;
+    const collectedMsat = all ? claim.amountMsat : 1 + Math.floor(random() * (claim.amountMsat - 1));
+    const receiptId = id('receipt');
+    const tell = () => (all
+      ? journal.observeCompensation(order.orderId, { ...claim, state: 'confirmed', receiptId })
+      : journal.recordPartialPayout(order.orderId, { payoutId: claim.payoutId, receiptId, collectedMsat, decisionId: id('decision') }));
+    if (approved || collectedMsat > owes) {
+      assert.throws(tell, (error) => error instanceof PayoutConflictError);
+      return;
+    }
+    assert.equal(tell().payoutReceiptId, receiptId);
+    order.lost = order.lost.filter((other) => other !== claim);
+    order.arrived = true;
+    if (again) Object.assign(order.again, { owed: owes - collectedMsat, closed: order.again.closed + collectedMsat });
+    else if (all && collectedMsat === owes) {
+      const { approvalId, payoutId, destination } = claim;
+      Object.assign(order, { approval: { approvalId, payoutId, destination }, refunded: owes, receiptId });
+    } else order.returnedMsat = (order.returnedMsat ?? 0) + collectedMsat;
   }
 
   // The latest operation of an order that is not on the chain, and the account height it needs.
@@ -502,7 +530,10 @@ function createHistory(path, seed, terms) {
     timeout: () => act(({ paid, verifiedAt, receiptId }) => paid && !receiptId && (!verifiedAt || chance(0.1)), (order) => {
       attempt(() => journal.recordDeliveryTimeout(order.orderId));
     }),
-    refund: () => act(({ paid, orderId }) => paid && journal.readOrder(orderId).liability !== null, (order) => {
+    refund: () => act((order) => {
+      const record = order.paid && journal.readOrder(order.orderId);
+      return record && record.liability !== null && owed(order, record) > 0;
+    }, (order) => {
       const record = journal.readOrder(order.orderId);
       order.approval ??= { approvalId: id('approval'), payoutId: id('payout'), destination: id('destination') };
       const claim = {
@@ -525,8 +556,10 @@ function createHistory(path, seed, terms) {
       if (collected !== null) {
         assert.throws(() => journal.beginCompensation({ ...claim, amountMsat: claim.amountMsat - collected },
           excess ? witness('AccountBlock', order.fuseId, facts(block)) : undefined), /already in use/);
-        if (collected === 0) order.failedPayouts = [...(order.failedPayouts ?? []), claim.payoutId];
-        else order.returnedMsat = (order.returnedMsat ?? 0) + collected;
+        if (collected === 0) {
+          order.failedPayouts = [...(order.failedPayouts ?? []), claim.payoutId];
+          lose(order, claim);
+        } else order.returnedMsat = (order.returnedMsat ?? 0) + collected;
         Object.assign(order, { approval: undefined, refunded: undefined, receiptId: undefined });
         return;
       }
@@ -545,6 +578,7 @@ function createHistory(path, seed, terms) {
       assert.equal(waitingMsat, waits ? missing : 0, 'an approved refund of a later payment changed its amount');
       if (!waits) again.owed += missing;
     }),
+    arrive: () => act(({ lost }) => lost?.length > 0, arrive),
     refundAgain: () => act(({ again }) => again?.owed > 0, (order) => {
       const { again } = order;
       const started = again.approval !== undefined;
@@ -559,6 +593,7 @@ function createHistory(path, seed, terms) {
       if (collected === null) journal.observeCompensation(order.orderId, { ...claim, state: 'confirmed', receiptId: id('receipt') });
       else assert.throws(() => journal.beginCompensation({ ...claim, amountMsat: claim.amountMsat - collected }), /already in use/);
       const paid = collected ?? claim.amountMsat;
+      if (paid === 0) lose(order, claim);
       Object.assign(again, { approval: undefined, owed: again.owed - paid, closed: again.closed + paid, partial: again.partial || paid < claim.amountMsat && paid > 0 });
     }),
     cancel: () => act(({ cancelId, orderId, recovered }) => !cancelId && !recovered && journal.readReclaimTerms(orderId), cancel),
@@ -583,6 +618,7 @@ function createHistory(path, seed, terms) {
     const totals = { committed: 0, reserved: 0, claims: 0, open: 0, closed: 0 };
     const unfinished = [];
     const paidAgain = [];
+    let kept = 0;
     for (const order of orders) {
       const record = journal.readOrder(order.orderId);
       const { job, liability, inventory } = record;
@@ -601,11 +637,12 @@ function createHistory(path, seed, terms) {
       if (job === 'delivered' && liability === null) {
         assert.ok(order.verifiedAt < order.deadline, 'a late delivery has no claim');
         assert.ok(order.firstHeight >= (order.minEligibleHeight ?? 0), 'a short delivery has no claim');
-        assert.equal(order.paid, price, 'an overpaid delivery has no claim');
+        assert.ok(order.paid === price || order.paid - price < (terms.minRefundMsat ?? 0), 'an overpaid delivery has no claim');
+        kept += order.paid - price;
       }
       assert.equal(record.receiveHeight ?? undefined, order.returned, 'the newest return is not recorded');
       if (inventory in totals) totals[inventory] += lot;
-      const paidOut = Boolean(journal.readCompensation(order.orderId)?.payoutReceiptId);
+      const paidOut = Boolean(journal.readCompensation(order.orderId)?.payoutReceiptId) || (liability !== null && owed(order, record) === 0);
       if (inventory === 'committed' || (liability !== null && !paidOut)) {
         const idle = inventory === 'committed' && !order.cancelId ? journal.readReclaimTerms(order.orderId) : null;
         unfinished.push([order.orderId, idle?.earliestHeight, inventory === 'committed' && order.returned ? order.returned + depth : undefined]);
@@ -639,6 +676,7 @@ function createHistory(path, seed, terms) {
       'the report does not list exactly the later payments that are still owed');
     assert.equal(report.providerAccount.status, uncertain() === 0 ? 'idle' : 'held');
     assert.equal(report.stages.inconsistent, 0);
+    if (terms.minRefundMsat) assert.equal(report.keptExcess.amountMsat, String(kept));
     assert.deepEqual([report.paymentLiabilities.amountMsat, report.compensationPaid.amountMsat], [String(open), String(closed)]);
   }
 
@@ -707,7 +745,7 @@ for (const [index, [name, extra]] of profiles.entries()) {
       // The last two histories of each ordinary profile run without receive authority.
       const receives = extra.requireProviderPlasma || number % historiesPerProfile === 1 || number % historiesPerProfile === 2;
       const history = createHistory(join(scratch, `history-${number}.sqlite`), seedOf(number),
-        { ...policy, ...extra, ...(receives ? {} : unattended) });
+        { ...policy, ...extra, ...(receives ? {} : unattended), ...(number % 2 ? { minRefundMsat: price / 2 } : {}) });
       t.after(() => history.close());
       reached.push(...history.run());
     }
@@ -726,6 +764,7 @@ test('the packaged histories reach every kind of claim, recovery and superseded 
   assert.ok(reached.some(({ failedPayouts, refunded }) => failedPayouts && refunded));
   assert.ok(reached.some(({ returnedMsat, refunded }) => returnedMsat && refunded), 'no rest of a partial refund was approved');
   assert.ok(reached.some(({ again }) => again?.partial && again.owed === 0), 'no refund of a later payment was completed in parts');
+  assert.ok(reached.some(({ arrived }) => arrived), 'no refund that was recorded as failed arrived after all');
   // Rollbacks moved a recorded Fuse, removed a delivered one and undid a recorded return, alone or with its cancellation.
   assert.ok(reached.some(({ moved }) => moved));
   assert.ok(delivered.some(({ superseded }) => superseded.includes('Fuse')));

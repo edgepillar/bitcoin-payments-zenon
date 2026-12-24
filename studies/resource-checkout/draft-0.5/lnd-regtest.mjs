@@ -333,6 +333,7 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
   return {
     secret, invoice, observe, approveRefund,
     findLaterPayment: () => lookUp((observer) => observer.findLaterPayment(orderId)),
+    recordLaterPayment: () => lookUp((observer) => observer.recordLaterPayment(orderId)),
     when: (state, limitMs) => until(`${name} is ${state}`, async () => (await observe()).invoice.state === state, limitMs),
   };
 }
@@ -389,8 +390,9 @@ async function customerPayments() {
     ordinary: await again(() => sendPart(direct, exact.secret, exact.invoice, price, price, 'hop')),
     // Whoever has the preimage can send it along, as in a payment without an invoice. LND was not told to accept those.
     withPreimage: await again(() => sendPart(direct, exact.secret, null, price, null, 'hop')),
-    // The journal's own check finds it.
+    // The journal's own check finds it, and then records it as owed.
     check: await exact.findLaterPayment(),
+    recorded: (await exact.recordLaterPayment()).outcome,
   };
   await (await paid('two-parts', [200_000, 300_000])).when('SETTLED');
   await (await paid('below-price', [499_999])).observe();

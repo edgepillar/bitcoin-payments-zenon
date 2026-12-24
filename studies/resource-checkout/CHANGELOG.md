@@ -4,6 +4,7 @@
 
 - Record money that a paid invoice collects later as owed beside the order, and refund it through the same approvals. It used to be reported again and again without a place in the journal.
 - Record a refund that arrived only in part. The rest stays owed and can be approved once more. Such a claim used to stay open for good.
+- Correct a refund that was recorded as failed or in part, as long as no other one was approved. A refund that arrived after all did not count before if the claim had changed in the meantime, and the customer could be paid twice.
 - Let a provider keep an excess that is too small to pay out. The report shows what was kept. By default every excess is owed, as before.
 - Journals upgrade to v28 and v29. Older claims, refunds and failures are kept.
 

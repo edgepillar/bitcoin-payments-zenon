@@ -163,7 +163,8 @@ const failedPayoutSchema = `
   ) STRICT;
 `;
 
-// What a customer collected of a refund that lost a part. The rest stays owed.
+// What a customer collected of a refund that did not close its claim: of one that lost a part, or of one that was recorded as
+// failed and arrived after all. The rest stays owed. Without a decision_id the payout itself was confirmed.
 const partialPayoutSchema = `
   CREATE TABLE partial_payouts (
     payout_id TEXT PRIMARY KEY,
@@ -171,14 +172,15 @@ const partialPayoutSchema = `
     approval_id TEXT NOT NULL UNIQUE,
     destination TEXT NOT NULL,
     receipt_id TEXT NOT NULL UNIQUE,
-    decision_id TEXT NOT NULL UNIQUE,
+    decision_id TEXT UNIQUE,
     amount_msat INTEGER NOT NULL,
-    collected_msat INTEGER NOT NULL CHECK (collected_msat > 0 AND collected_msat < amount_msat),
+    collected_msat INTEGER NOT NULL CHECK (collected_msat > 0 AND collected_msat <= amount_msat),
     ${laterPaymentColumn}
   ) STRICT;
 `;
 
-// Money that a settled invoice collected afterwards. Only the last claim of an order can be without a receipt.
+// Money that a settled invoice collected afterwards and that is still owed or was refunded with a receipt of its own. Only the
+// last claim of an order can be without a receipt.
 const laterPaymentSchema = `
   CREATE TABLE later_payments (
     order_id TEXT NOT NULL REFERENCES settlements (order_id),
@@ -394,7 +396,9 @@ function readPartialPayouts(db, orderId) {
     SELECT approval_id AS approvalId, payout_id AS payoutId, destination, receipt_id AS payoutReceiptId, decision_id AS decisionId,
       amount_msat AS amountMsat, collected_msat AS collectedMsat, later_payment AS laterPayment
     FROM partial_payouts WHERE order_id = ? ORDER BY rowid
-  `).all(orderId).map(({ laterPayment, ...row }) => ({ ...row, ...(laterPayment ? { laterPayment: true } : {}) }));
+  `).all(orderId).map(({ laterPayment, decisionId, ...row }) => ({
+    ...row, ...(decisionId === null ? {} : { decisionId }), ...(laterPayment ? { laterPayment: true } : {}),
+  }));
 }
 
 function readLaterPayments(db, orderId) {
@@ -568,8 +572,9 @@ function readAnchor(readFixtureAnchor) {
 
 function upgradeJournal(db, readFixtureAnchor) {
   const readVersion = db.prepare('PRAGMA user_version');
-  if (readVersion.get().user_version >= schemaVersion) return;
-  const anchor = readFixtureAnchor && readAnchor(readFixtureAnchor);
+  const found = readVersion.get().user_version;
+  if (found >= schemaVersion) return;
+  const anchor = found < 26 && readFixtureAnchor ? readAnchor(readFixtureAnchor) : undefined;
   requireCondition(anchor !== null, 'an older journal needs the current height to upgrade');
   db.exec('BEGIN IMMEDIATE');
   const version = readVersion.get().user_version;
@@ -1202,6 +1207,8 @@ class Journal {
         approve: (approvalId, destination) => run(
           `INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`, orderId, approvalId, payoutId, destination),
         reopen: () => run(`DELETE FROM ${table} WHERE order_id = ?`, orderId),
+        // owedMsat() takes the recorded parts into account.
+        reduce: () => {},
         confirm: (receiptId) => run(`UPDATE ${table} SET receipt_id = ? WHERE order_id = ?`, receiptId, orderId),
       };
     }
@@ -1214,8 +1221,11 @@ class Journal {
       owedMsat: amountMsat,
       payout: payout.payoutId === null ? null : payout,
       approve: (approvalId, destination) => change('approval_id = ?, payout_id = ?, destination = ?', approvalId, payoutId, destination),
-      reopen: (collectedMsat = 0) => change(
-        'amount_msat = amount_msat - ?, approval_id = NULL, payout_id = NULL, destination = NULL', collectedMsat),
+      reopen: () => change('approval_id = NULL, payout_id = NULL, destination = NULL'),
+      // The claim itself holds what is left, so it goes when nothing is.
+      reduce: (collectedMsat) => (collectedMsat === amountMsat
+        ? run('DELETE FROM later_payments WHERE order_id = ? AND number = ?', orderId, number)
+        : change('amount_msat = amount_msat - ?', collectedMsat)),
       confirm: (receiptId) => change('receipt_id = ?', receiptId),
     };
   }
@@ -1224,10 +1234,52 @@ class Journal {
     return this.readLaterPayments(orderId).some((claim) => claim.payoutId !== null && claim.payoutId === payoutId);
   }
 
-  /** The approved payout with this ID, whichever claim of the order it belongs to, or null. */
-  readPayout(orderId, payoutId) {
-    const { payout } = this.#claim(this.#order(orderId), this.#isLaterPayout(orderId, payoutId), payoutId);
-    return payout?.payoutId === payoutId ? payout : null;
+  // A payout that is no longer the approved one of its claim: recorded in part, or as failed.
+  #formerPayout(orderId, payoutId) {
+    const part = readPartialPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
+    if (part) return { ...part, status: 'partly-paid' };
+    const failed = readFailedPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
+    return failed ? { ...failed, status: 'failed' } : null;
+  }
+
+  /**
+   * What the journal knows about one payout of an order: `open`, `paid`, `partly-paid`, `failed` or null. A former payout is
+   * replaceable while no other one was approved for its claim, so that what it paid can still be recorded.
+   */
+  readPayoutStatus(orderId, payoutId) {
+    const order = this.#order(orderId);
+    const former = this.#formerPayout(orderId, payoutId);
+    const claim = this.#claim(order, former ? former.laterPayment === true : this.#isLaterPayout(orderId, payoutId), payoutId);
+    if (former) return { status: former.status, replaceable: claim !== null && claim.payout === null };
+    if (claim.payout?.payoutId !== payoutId) return null;
+    return { status: claim.payout.payoutReceiptId === null ? 'open' : 'paid', replaceable: false };
+  }
+
+  /**
+   * Take what a former payout paid from its claim. That is only possible while no other payout was approved, because the
+   * amount of an approved one is fixed.
+   */
+  #creditFormerPayout(order, former, { receiptId, collectedMsat, decisionId = null }) {
+    const { orderId } = order;
+    const { payoutId, approvalId, destination, amountMsat, laterPayment = false } = former;
+    const before = former.collectedMsat ?? 0;
+    const added = collectedMsat - before;
+    if (laterPayment && former.status === 'partly-paid' && this.readLaterPayments(orderId).every((claim) => claim.payoutReceiptId !== null)) {
+      // Nothing was left of this claim, so a smaller part opens it again.
+      requireCondition(added < 0, 'nothing is owed for this payout any more');
+      this.#db.prepare('INSERT INTO later_payments (order_id, number, amount_msat) VALUES (?, ?, ?)')
+        .run(orderId, (this.readLaterPayments(orderId).at(-1)?.number ?? 0) + 1, -added);
+    } else {
+      const claim = this.#claim(order, laterPayment, payoutId);
+      if (claim === null || claim.payout !== null || added > claim.owedMsat) {
+        throw new PayoutConflictError('a former payout was collected beside another approval or claim');
+      }
+      claim.reduce(added);
+    }
+    this.#db.prepare(`DELETE FROM ${former.status === 'failed' ? 'failed_payouts' : 'partial_payouts'} WHERE payout_id = ?`).run(payoutId);
+    this.#db.prepare('INSERT INTO partial_payouts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(payoutId, orderId, approvalId, destination, receiptId, decisionId, amountMsat, collectedMsat, Number(laterPayment));
+    return readPartialPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
   }
 
   beginCompensation({
@@ -1248,7 +1300,7 @@ class Journal {
       const namesFuse = later || ((fuseId ?? null) === order.fuseId && (liability !== 'delivery-shortfall' ||
         (shortfallHeight === order.shortfallHeight && minEligibleHeight === order.minEligibleHeight)));
       requireCondition(namesClaim && namesFuse && order.paymentId === paymentId &&
-        claim.owedMsat === amountMsat &&
+        claim.owedMsat === amountMsat && amountMsat > 0 &&
         network === fixtureProfile.network && provider === fixtureProfile.receiver,
       'compensation approval does not match the original payment liability');
       const existing = claim.payout;
@@ -1268,30 +1320,38 @@ class Journal {
 
   /**
    * Record the outcome of an approved payout. A confirmed one closes the claim. One that failed for good opens the claim
-   * for a new approval. Any other observation leaves the payout open.
+   * for a new approval. If a payout is confirmed that was recorded as failed or in part, its money counts as well, as long as
+   * no other payout was approved. Any other observation changes nothing.
    */
   observeCompensation(orderId, observation) {
     return this.#write(() => {
       const order = this.#order(orderId);
       const { state, receiptId, payoutId } = observation ?? {};
-      const failed = readFailedPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
-      const later = failed ? failed.laterPayment === true : this.#isLaterPayout(orderId, payoutId);
       const matches = (payout, amountMsat) => observation?.network === fixtureProfile.network &&
         observation.provider === fixtureProfile.receiver && observation.orderId === orderId &&
         observation.paymentId === order.paymentId && observation.amountMsat === amountMsat &&
         payoutId === payout.payoutId && observation.destination === payout.destination &&
         (state === 'failed' || (state === 'confirmed' && isFixtureId(receiptId) && receiptId !== payoutId));
-      if (failed) {
-        const { amountMsat, laterPayment, ...payout } = failed;
-        if (state !== 'confirmed' || !matches(payout, amountMsat)) return { ...payout, payoutReceiptId: null, failed: true };
-        // The payout was sent again although it had been recorded as failed. Money that was paid closes the claim.
-        const claim = this.#claim(order, later, payoutId);
-        if (claim === null || claim.payout !== null || amountMsat !== claim.owedMsat) {
-          throw new PayoutConflictError('a failed payout was confirmed beside another approval or claim');
+      const former = this.#formerPayout(orderId, payoutId);
+      if (former) {
+        const { approvalId, destination, amountMsat, collectedMsat, payoutReceiptId = null, status } = former;
+        const known = { approvalId, payoutId, destination, payoutReceiptId, ...(status === 'failed' ? { failed: true } : { collectedMsat }) };
+        if (state !== 'confirmed' || !matches(former, amountMsat)) return known;
+        requireCondition(payoutReceiptId === null || payoutReceiptId === receiptId, 'payout receipt conflicts with the stored observation');
+        if (collectedMsat === amountMsat) return known;
+        requireCondition(payoutReceiptId !== null || !this.#decisionIdentityUsed(receiptId), 'compensation receipt already in use');
+        const claim = this.#claim(order, former.laterPayment === true, payoutId);
+        if (status === 'failed' && claim !== null && claim.payout === null && claim.owedMsat === amountMsat) {
+          // It pays the claim exactly, so it is the approved payout again.
+          this.#db.prepare('DELETE FROM failed_payouts WHERE payout_id = ?').run(payoutId);
+          claim.approve(approvalId, destination);
+          claim.confirm(receiptId);
+          return { approvalId, payoutId, destination, payoutReceiptId: receiptId };
         }
-        claim.approve(payout.approvalId, payout.destination);
-        this.#db.prepare('DELETE FROM failed_payouts WHERE payout_id = ?').run(payoutId);
+        const { decisionId, ...credited } = this.#creditFormerPayout(order, former, { receiptId, collectedMsat: amountMsat, decisionId: former.decisionId });
+        return credited;
       }
+      const later = this.#isLaterPayout(orderId, payoutId);
       const claim = this.#claim(order, later, payoutId);
       const intent = claim.payout;
       requireCondition(intent !== null, 'no authorized compensation to reconcile');
@@ -1299,8 +1359,8 @@ class Journal {
       if (state === 'failed') {
         if (intent.payoutReceiptId !== null) throw new PayoutConflictError('a confirmed payout cannot fail');
         claim.reopen();
-        this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?, ?)')
-          .run(payoutId, orderId, intent.approvalId, intent.destination, claim.owedMsat, Number(later));
+        this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?, ?)').run(payoutId, orderId, intent.approvalId,
+          intent.destination, claim.owedMsat, Number(later));
         return { ...intent, failed: true };
       }
       if (intent.payoutReceiptId !== null) {
@@ -1314,9 +1374,10 @@ class Journal {
   }
 
   /**
-   * Record a refund of which the customer collected only a part, for example because a channel closed. The customer has to
-   * say what arrived, because a part that failed on this node can still have been collected. So an operator's decisionId is
-   * required. The rest stays owed and opens the claim for one new approval.
+   * Record what a customer collected of a refund that did not arrive as approved, for example because a channel closed. The
+   * customer has to say what arrived, because LND can call a part failed that was collected. So an operator's decisionId is
+   * required. This also takes a payout that was recorded as failed. A new decisionId corrects an earlier amount. The rest
+   * stays owed and can be approved once more. Nothing can be recorded once another payout of the claim was approved.
    */
   recordPartialPayout(orderId, { payoutId, receiptId, collectedMsat, decisionId }) {
     fixtureId(payoutId, 'payoutId');
@@ -1325,23 +1386,26 @@ class Journal {
     integer(collectedMsat, 'collectedMsat');
     return this.#write(() => {
       const order = this.#order(orderId);
-      const recorded = readPartialPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
-      if (recorded) {
-        requireCondition(recorded.payoutReceiptId === receiptId && recorded.collectedMsat === collectedMsat && recorded.decisionId === decisionId,
-          'a partial payout conflicts with the original record');
+      let former = this.#formerPayout(orderId, payoutId);
+      if (former?.decisionId === decisionId) {
+        requireCondition(former.payoutReceiptId === receiptId && former.collectedMsat === collectedMsat, 'a partial payout conflicts with the original record');
+        const { status, ...recorded } = former;
         return recorded;
       }
-      const later = this.#isLaterPayout(orderId, payoutId);
-      const claim = this.#claim(order, later, payoutId);
-      requireCondition(claim.payout !== null && claim.payout.payoutId === payoutId && claim.payout.payoutReceiptId === null,
-        'no unresolved payout to record in part');
-      requireCondition(collectedMsat < claim.owedMsat, 'a partial payout must be below the approved amount');
-      requireCondition(new Set([payoutId, receiptId, decisionId]).size === 3 && !this.#decisionIdentityUsed(receiptId) &&
-        !this.#decisionIdentityUsed(decisionId), 'compensation identity already in use');
-      claim.reopen(collectedMsat);
-      this.#db.prepare('INSERT INTO partial_payouts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(payoutId, orderId, claim.payout.approvalId,
-        claim.payout.destination, receiptId, decisionId, claim.owedMsat, collectedMsat, Number(later));
-      return readPartialPayouts(this.#db, orderId).at(-1);
+      requireCondition(new Set([payoutId, receiptId, decisionId]).size === 3 && !this.#decisionIdentityUsed(decisionId) &&
+        (former?.payoutReceiptId ? former.payoutReceiptId === receiptId : !this.#decisionIdentityUsed(receiptId)),
+      'compensation identity already in use');
+      if (!former) {
+        const laterPayment = this.#isLaterPayout(orderId, payoutId);
+        const claim = this.#claim(order, laterPayment, payoutId);
+        requireCondition(claim.payout !== null && claim.payout.payoutId === payoutId && claim.payout.payoutReceiptId === null,
+          'no unresolved payout to record in part');
+        requireCondition(collectedMsat < claim.owedMsat, 'a payout that arrived in full is confirmed with observeCompensation()');
+        former = { ...claim.payout, amountMsat: claim.owedMsat, laterPayment, status: 'open' };
+        claim.reopen();
+      }
+      requireCondition(collectedMsat <= former.amountMsat, 'a payout cannot pay more than was approved');
+      return this.#creditFormerPayout(order, former, { receiptId, collectedMsat, decisionId });
     });
   }
 
@@ -2023,6 +2087,11 @@ export function reopenJournal(path, options) {
   }
 }
 
+// A claim is closed by the receipt of its payout, or once former payouts turned out to have paid all of it.
+function isPaidOut(order) {
+  return Boolean(order.payoutReceiptId) || (order.liability !== null && owedMsat(order) === 0);
+}
+
 function lotStage(order) {
   if (order.inventory !== 'committed') return order.inventory;
   if (order.returnId !== null) return 'returned';
@@ -2039,7 +2108,7 @@ function reconciliationStage(order) {
   const waiting = ['delivered', 'shortfall-stock-held'].includes(lot) ? { reclaimHeight: reclaimTerms(order).earliestHeight } :
     lot === 'returned' ? { finalHeight: order.receiveHeight + finalDepth } : {};
   if (order.liability === null) return { stage: lot, ...waiting };
-  if (order.payoutReceiptId) return order.inventory === 'committed' ? { stage: lot, ...waiting } : { stage: 'compensated' };
+  if (isPaidOut(order)) return order.inventory === 'committed' ? { stage: lot, ...waiting } : { stage: 'compensated' };
   return {
     stage: order.payoutId ? 'compensation-unresolved' : 'payment-liability',
     ...(order.inventory === 'committed' ? { lotStage: lot, ...waiting } : {}),
@@ -2148,7 +2217,7 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
         keptCount += 1;
         keptMsat += BigInt(row.paidMsat - row.amountMsat);
       }
-      if (row.payoutReceiptId) {
+      if (isPaidOut(row)) {
         compensatedCount += 1;
         compensatedMsat += BigInt(owedMsat(row));
       } else if (row.liability !== null) {
