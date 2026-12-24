@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createJournal, readReconciliation } from '../qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import { createLndFixtureObserver, lndFixturePaymentId } from './lnd-lookup.mjs';
+import { createLndFixturePayoutObserver } from './lnd-payout.mjs';
 
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The replay requires registered scratch files');
@@ -15,7 +16,7 @@ const { network, receiver } = fixtureProfile;
 const orderId = 'fixture-regtest-order';
 
 function replay(t, name) {
-  const { paymentHash, quoteLifetimeMs, createdAt, observations } = cases[name];
+  const { paymentHash, quoteLifetimeMs, createdAt, observations, payouts = [] } = cases[name];
   let now = createdAt;
   const path = join(scratch, `lnd-regtest-${name}.sqlite`);
   const journal = createJournal(path, {
@@ -23,7 +24,8 @@ function replay(t, name) {
     policy: { inventoryUnits: 10, allocationUnits: 10, priceMsat, quoteLifetimeMs, maxUnpaidQuotes: 1, maxReservedUnits: 10 },
   });
   t.after(() => journal.close());
-  journal.quote({ orderId, paymentId: lndFixturePaymentId(paymentHash), beneficiary: 'fixture-regtest-beneficiary' });
+  const paymentId = lndFixturePaymentId(paymentHash);
+  journal.quote({ orderId, paymentId, beneficiary: 'fixture-regtest-beneficiary' });
   const outcomes = observations.map(({ at, invoice }) => {
     now = at;
     const { orderId: _, ...outcome } = createLndFixtureObserver({
@@ -33,7 +35,22 @@ function replay(t, name) {
   });
   assert.deepEqual(outcomes, observations.map(({ outcome }) => outcome), 'The replay differs from the live run');
   const { paidMsat, inventory } = journal.readOrder(orderId);
+  const owed = [];
+  const refunded = payouts.map((payout, index) => {
+    owed.push(readReconciliation(path).paymentLiabilities.amountMsat);
+    const approval = {
+      orderId, paymentId, network, provider: receiver, amountMsat: payout.amountMsat, reason: payout.reason,
+      approvalId: `fixture-approval-${index}`, destination: `fixture-destination-${index}`, payoutId: lndFixturePaymentId(payout.paymentHash),
+    };
+    assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
+    return payout.observations.map(({ payment }) => createLndFixturePayoutObserver({
+      journal, readFixtureLookup: () => payment && { network, issuer: receiver, payment },
+    }).observePayout(approval).status);
+  });
+  assert.deepEqual(refunded, payouts.map((payout) => payout.observations.map(({ outcome }) => outcome)), 'A refund differs from the live run');
+  owed.push(readReconciliation(path).paymentLiabilities.amountMsat);
   return {
+    refunded, owed,
     states: observations.map(({ invoice }) => invoice?.state ?? null), last: outcomes.at(-1), paidMsat: paidMsat ?? null, inventory,
     listed: readReconciliation(path, { includePending: true }).openInvoices.length === 1,
   };
@@ -42,6 +59,15 @@ function replay(t, name) {
 const job = { status: 'job-recorded', job: 'ready' };
 const claim = (reason) => ({ status: 'liability-recorded', reason });
 const unpaid = (invoiceState) => ({ status: 'not-settled', invoiceState });
+
+// What became of each approved refund, and what the customer was owed before each approval and at the end.
+const settled = {
+  'above-double': {
+    refunded: [['payout-unknown', 'payout-failed'], ['payout-in-flight', 'payout-confirmed']], owed: ['1500000', '1500000', '0'],
+  },
+  'part-lost': { refunded: [['payout-confirmed']], owed: ['300000', '0'] },
+  'after-quote-expiry': { refunded: [], owed: ['500000'] },
+};
 
 // Name, last outcome, recorded amount, inventory, and whether the order still waits for its invoice.
 for (const [name, last, paidMsat, inventory, listed] of [
@@ -62,7 +88,8 @@ for (const [name, last, paidMsat, inventory, listed] of [
 ]) {
   test(`recorded LND answers: ${name}`, (t) => {
     const result = replay(t, name);
-    assert.deepEqual({ ...result, states: undefined }, { states: undefined, last, paidMsat, inventory, listed });
+    const { refunded, owed } = settled[name] ?? { refunded: [], owed: ['0'] };
+    assert.deepEqual({ ...result, states: undefined }, { states: undefined, refunded, owed, last, paidMsat, inventory, listed });
     // Money counts only once LND reports a final state.
     const firstPaid = cases[name].observations.findIndex(({ outcome }) => ['job-recorded', 'liability-recorded'].includes(outcome.status));
     assert.ok(firstPaid === -1 || ['SETTLED', 'CANCELED'].includes(result.states[firstPaid]));
@@ -83,6 +110,9 @@ test('the record shows the traps that the page describes', () => {
   const late = refunds['timeout-then-settle'];
   assert.deepEqual([late.afterTimeout.status, late.sendAgain.http, late.later.status, late.later.failureReason],
     ['IN_FLIGHT', 409, 'SUCCEEDED', 'FAILURE_REASON_TIMEOUT']);
+  // The journal closed the claim of such a refund.
+  const { payment, outcome } = cases['above-double'].payouts[1].observations.at(-1);
+  assert.deepEqual([payment.status, payment.failure_reason, outcome], ['SUCCEEDED', 'FAILURE_REASON_TIMEOUT', 'payout-confirmed']);
   const restarted = refunds['provider-restarted'];
   assert.deepEqual([restarted.afterRestart.status, restarted.sendAgain.http, restarted.later.status], ['IN_FLIGHT', 409, 'SUCCEEDED']);
   assert.deepEqual([refunds['failed-then-paid'].after.status, refunds['failed-then-paid'].afterSecond.status], ['FAILED', 'SUCCEEDED']);

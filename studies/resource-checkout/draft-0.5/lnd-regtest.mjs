@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { createJournal } from './qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from './qsr-checkout-journal/fixture-profiles.mjs';
 import { createLndFixtureObserver, lndFixturePaymentId } from './qsr-checkout-profiles/lnd-lookup.mjs';
+import { createLndFixturePayoutObserver, trackPath } from './qsr-checkout-profiles/lnd-payout.mjs';
 
 const [lndBinary, directory] = process.argv.slice(2);
 if (!lndBinary || !directory) throw new Error('Usage: node lnd-regtest.mjs <lnd binary> <new directory>');
@@ -127,7 +128,7 @@ async function payments(name, method, path, body, { first = false } = {}) {
   controller.abort();
   if (text.trim()) messages.push(JSON.parse(text));
   const { result, error = messages.at(-1) } = messages.at(-1);
-  return result ? { http: response.status, status: result.status, failureReason: result.failure_reason }
+  return result ? { http: response.status, status: result.status, failureReason: result.failure_reason, payment: result }
     : { http: response.status, code: error.code, message: error.message.replace(/ Valid until .*/, '') };
 }
 
@@ -135,8 +136,8 @@ function newSecret() {
   const preimage = randomBytes(32);
   return { preimage: preimage.toString('hex'), hash: createHash('sha256').update(preimage).digest('hex') };
 }
-async function addInvoice(name, { hash, preimage }, { hold = false, expiry = 600 } = {}) {
-  const terms = { value_msat: String(price), expiry: String(expiry), cltv_expiry: '24' };
+async function addInvoice(name, { hash, preimage }, { hold = false, expiry = 600, amount = price } = {}) {
+  const terms = { value_msat: String(amount), expiry: String(expiry), cltv_expiry: '24' };
   return hold ? call(name, 'POST', '/v2/invoices/hodl', { ...terms, hash: b64(hash) })
     : call(name, 'POST', '/v1/invoices', { ...terms, r_preimage: b64(preimage) });
 }
@@ -145,8 +146,7 @@ const cancel = ({ hash }, name = 'provider') => call(name, 'POST', '/v2/invoices
 const send = (name, invoice, fields = {}) => payments(name, 'POST', '/v2/router/send', {
   payment_request: invoice.payment_request, timeout_seconds: 30, fee_limit_msat: '100000', no_inflight_updates: true, ...fields,
 });
-const track = (name, { hash }) => payments(name, 'GET',
-  `/v2/router/track/${b64(hash).replaceAll('+', '-').replaceAll('/', '_')}`, undefined, { first: true });
+const track = (name, { hash }) => payments(name, 'GET', trackPath(hash), undefined, { first: true });
 
 // Send one part over a fixed path. `total` is what the payer promises for all parts together.
 async function sendPart(path, secret, invoice, amount, total) {
@@ -168,6 +168,7 @@ const viaHop = ['hop', 'provider'];
 const invoiceFields = ['r_hash', 'value_msat', 'amt_paid_msat', 'state', 'preimage_released', 'creation_date', 'expiry',
   'settle_date', 'is_keysend', 'is_amp'];
 const htlcFields = ['state', 'amt_msat', 'accept_time', 'resolve_time'];
+const paymentFields = ['payment_hash', 'value_msat', 'status', 'failure_reason', 'payment_preimage'];
 const pick = (source, fields) => Object.fromEntries(fields.map((field) => {
   assert.notEqual(source[field], undefined, `LND reported no ${field}`);
   return [field, source[field]];
@@ -216,8 +217,43 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
     }
     return { invoice, outcome };
   }
+
+  /** Approve one refund to a new invoice of the customer, and return how to send and observe it. */
+  async function approveRefund(terms) {
+    const { liability: reason, paidMsat: amountMsat, paymentId } = journal.readOrder(orderId);
+    const refund = newSecret();
+    const refundInvoice = await addInvoice('payer', refund, { ...terms, amount: amountMsat });
+    record.payouts ??= [];
+    const number = record.payouts.length + 1;
+    const approval = {
+      orderId, paymentId, amountMsat, network: fixtureProfile.network, provider: fixtureProfile.receiver, reason,
+      approvalId: `fixture-approval-${number}`, destination: `fixture-refund-invoice-${number}`, payoutId: lndFixturePaymentId(refund.hash),
+    };
+    assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
+    const payout = { paymentHash: refund.hash, amountMsat, reason, observations: [] };
+    record.payouts.push(payout);
+    return {
+      secret: refund,
+      send: (fields) => send('provider', refundInvoice, fields),
+      async observe() {
+        const answer = await track('provider', refund);
+        if (!answer.payment && !(answer.http === 404 && answer.code === 5)) throw new Error(`Lookup failed: ${answer.message}`);
+        const payment = answer.payment ? pick(answer.payment, paymentFields) : null;
+        const { status } = createLndFixturePayoutObserver({
+          journal,
+          readFixtureLookup(lookup) {
+            assert.deepEqual(lookup, { method: 'GET', path: trackPath(refund.hash) });
+            return payment && { network: fixtureProfile.network, issuer: fixtureProfile.receiver, payment };
+          },
+        }).observePayout(approval);
+        payout.observations.push({ payment, outcome: status });
+        say(`${name} refund ${number}`.padEnd(35), (payment ? `${payment.status} ${payment.failure_reason}` : 'no payment').padEnd(42), status);
+        return payment;
+      },
+    };
+  }
   return {
-    secret, invoice, observe,
+    secret, invoice, observe, approveRefund,
     when: (state, limitMs) => until(`${name} is ${state}`, async () => (await observe()).invoice.state === state, limitMs),
   };
 }
@@ -266,7 +302,8 @@ async function customerPayments() {
   await (await paid('two-parts', [200_000, 300_000])).when('SETTLED');
   await (await paid('below-price', [499_999])).observe();
   await (await paid('excess', [750_000])).when('SETTLED');
-  await (await paid('above-double', [1_500_000])).when('SETTLED');
+  const claimant = await paid('above-double', [1_500_000]);
+  await claimant.when('SETTLED');
   await (await paid('after-quote-expiry', [500_000], { quoteLifetimeMs: 1 })).when('SETTLED');
 
   await Promise.all([
@@ -304,7 +341,7 @@ async function customerPayments() {
     await until('LND reports the payment', async () => (await call('provider', 'GET', `/v1/invoice/${secret.hash}`)).state === 'SETTLED');
     settleDelayMs.push(Date.now() - paidAt);
   }
-  return settleDelayMs;
+  return { settleDelayMs, claimant };
 }
 
 /** A credential that can only look up one invoice, and what it still reveals. */
@@ -329,7 +366,10 @@ async function refunds() {
   const make = async (terms) => { const secret = newSecret(); return { secret, invoice: await addInvoice('payer', secret, terms) }; };
   const steps = async (name, refund, ...actions) => {
     out[name] = {};
-    for (const [step, action] of actions) out[name][step] = await (action ?? (() => track('provider', refund.secret)))();
+    for (const [step, action] of actions) {
+      const { payment: _, ...result } = await (action ?? (() => track('provider', refund.secret)))();
+      out[name][step] = result;
+    }
     say(`refund ${name}`, Object.values(out[name]).map((result) => result?.status ?? result?.message).join(' > '));
   };
   const again = (refund) => () => send('provider', refund.invoice);
@@ -375,6 +415,24 @@ async function refunds() {
     });
   }]);
   return out;
+}
+
+/** Refund a claim. The first refund fails for good. The second one runs into its time limit and still succeeds. */
+async function refundClaim(order) {
+  const first = await order.approveRefund();
+  await first.observe();
+  await cancel(first.secret, 'payer');
+  await first.send();
+  await first.observe();
+  const second = await order.approveRefund({ hold: true });
+  const payment = second.send({ timeout_seconds: 2 });
+  await until('the refund is held', async () => (await call('payer', 'GET', `/v1/invoice/${second.secret.hash}`)).state === 'ACCEPTED');
+  await sleep(4_000);
+  await second.observe();
+  await settle(second.secret, 'payer');
+  await payment;
+  await sleep(5_000);
+  await second.observe();
 }
 
 /** Release the preimage while the payer is gone, then let the payer close the channel. */
@@ -448,10 +506,15 @@ async function cleanUp(orders) {
 
 try {
   await setUp();
-  const settleDelayMs = await customerPayments();
+  const { settleDelayMs, claimant } = await customerPayments();
+  await refundClaim(claimant);
   const credential = await lookupCredential();
   const refundResults = await refunds();
   const { orders, blocks } = await lostChannel();
+  // What was kept of the payment that lost a part goes back over the channel that is left.
+  const kept = await orders['part-lost'].approveRefund();
+  await kept.send();
+  await kept.observe();
   const afterCleanUp = await cleanUp(orders);
   const { version } = await call('provider', 'GET', '/v1/getinfo');
   const { subversion } = await chain('getnetworkinfo');

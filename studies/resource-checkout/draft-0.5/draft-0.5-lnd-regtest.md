@@ -4,7 +4,7 @@ Trial on 24 December 2026 with LND v0.22.0-beta | Prepared by edgepillar
 
 So far the [LND adapter](qsr-checkout-profiles/lnd-lookup.mjs) had only seen answers that we wrote ourselves. This trial runs it and the journal against three real LND nodes. They share a private Bitcoin test network (regtest) on one computer, so no real money is involved.
 
-**Result:** the adapter handled every answer correctly and needed no change. The trial also showed several things about LND that an operator has to know and that this study did not mention.
+**Result:** the adapter handled every answer correctly and needed no change. The trial also showed several things about LND that an operator has to know and that this study did not mention. One of them could lead to a second refund, so there is now a [reader for refunds](qsr-checkout-profiles/lnd-payout.mjs) as well.
 
 ## Customer payments
 
@@ -31,14 +31,14 @@ The four cases with a lost channel are the hard ones. The customer's node went a
 
 - **`ACCEPTED` can mean two things.** Either the payment is only held and can still be canceled, or the preimage is out and the money is on its way. By default LND [shows both the same way](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/lnrpc/invoicesrpc/utils.go#L337-L349). The field [`preimage_released`](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/lnrpc/lightning.proto#L4156-L4166) tells them apart, and so does the option `--invoices.usestatuspendingsettle`. The adapter waits in both cases.
 - **A preimage does not prove that the provider was paid.** In the case where everything was lost, the preimage was released and the provider got nothing. A customer who shows a preimage may have paid nothing.
-- **The customer knows first.** The customer's node reported success 0.7 to 1.6 seconds before the provider's node reported `SETTLED`, in ten payments on a busy computer. A payment in the last moment of a quote can therefore end as a refund.
+- **The customer knows first.** The customer's node reported success 0.4 to 0.8 seconds before the provider's node reported `SETTLED`, in ten payments. With more load on the computer it took up to 1.6 seconds. A payment in the last moment of a quote can therefore end as a refund.
 - **LND does not limit overpayment to twice the price.** It accepted three times the price. The limit is a rule of the journal.
 - **The total of a canceled invoice is no evidence.** After the provider canceled a held payment, LND still showed 500 sats as paid although it had returned them. The adapter counts only the parts that are `SETTLED`.
 - **A lookup shows the preimage of an unpaid invoice.** Even a credential that can do nothing else gets it. Whoever sees it can claim to have paid.
 
 ## Refunds
 
-The provider paid refund invoices of the customer. The adapter does not cover refunds yet, so this only checks the [rules for failed payouts](README.md#failed-payouts).
+The provider paid refund invoices of the customer. This checks the [rules for failed payouts](README.md#failed-payouts).
 
 | Case | What LND said |
 | --- | --- |
@@ -51,6 +51,13 @@ The provider paid refund invoices of the customer. The adapter does not cover re
 | The same payment, rejected by the customer later | `FAILED` |
 
 The accepted payment after the time limit is a trap. A program that reads `failure_reason` would call a paid refund failed and pay it twice. Only `status` counts.
+
+The new reader follows these rules. It records a refund as paid only if the payment hash and the amount match the approval and the preimage fits the hash. It records a failure only for the status `FAILED`, and never because LND does not know a payment. Two claims from the trial went through it on the real nodes:
+
+- **1,500 sats, paid at three times the price.** The first refund failed because the customer had canceled its invoice, and the claim was open again. The second one ran into its time limit, succeeded and closed the claim.
+- **300 sats, kept after a part was lost.** The refund went over the other channel and closed the claim.
+
+One detail only showed up on the real node. The request for a payment needs the hash in URL-safe base64 with its padding. Without it LND answers with HTTP 400.
 
 ## What an operator has to set up
 
@@ -77,4 +84,4 @@ The [script](lnd-regtest.mjs) needs Node.js, `bitcoind` and the LND program. It 
 node lnd-regtest.mjs /path/to/lnd /path/to/new-directory
 ```
 
-The [recorded answers](fixtures/lnd-regtest.json) hold only the fields that the adapter reads and the few that explain them. Preimages were removed. A [packaged test](qsr-checkout-profiles/lnd-regtest.test.mjs) replays them in every CI run.
+The [recorded answers](fixtures/lnd-regtest.json) hold only the fields that the adapter reads and the few that explain them. The preimages of the customers' payments were removed. Those of the refunds are kept, because they are the receipts. A [packaged test](qsr-checkout-profiles/lnd-regtest.test.mjs) replays them in every CI run.

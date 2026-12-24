@@ -3,9 +3,9 @@
   "base_tree": "85764fd25b7b2988ceef22abb7fad4b26170caea",
   "files": [
     {
-      "bytes": 7085,
+      "bytes": 7218,
       "path": ".github/workflows/verify.yml",
-      "sha256": "ad7fa05d2cfad31629d6daa272cd5c43c4e28c34cab9495bc5a6cfc9ffbe3726"
+      "sha256": "b59ebd5abd59fbc17a95e6453fdb0a3ca679e9c0c1f8fb1b769f400101d854b8"
     },
     {
       "bytes": 1053,
@@ -18,9 +18,9 @@
       "sha256": "c695b4856c7f22e6bf5dfd824c334123e2c610d889973e35cb4f5b73d81076b3"
     },
     {
-      "bytes": 34143,
+      "bytes": 34605,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "7a24ea8a2bfbf8ac653861f80348218c7e0a41c209ea8d794af8c07f50930961"
+      "sha256": "0d8ad53e7ed7a95f454978866bcdbd631d847715608577a196fa10c7613e948f"
     },
     {
       "bytes": 17758,
@@ -44,8 +44,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md",
-      "bytes": 7570,
-      "sha256": "1af6500137a54f7e6f7b49dd9e856664e7a47174ff2146dad8798647afa8f282"
+      "bytes": 8587,
+      "sha256": "78ac2a297ac50f099e36025d7fd3fe864524e3b3c85e454100cd581829fd21a8"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md",
@@ -53,14 +53,14 @@
       "sha256": "73130338b04b327b1252983d2d043da8d9b907669365f645a594dd6554eb502a"
     },
     {
-      "bytes": 8263,
+      "bytes": 8374,
       "path": "studies/resource-checkout/draft-0.5/evidence.json",
-      "sha256": "849c2625ee57dabe0fb500d879eda0354fff9ac13b7197a277efcd5b08a665a1"
+      "sha256": "7ad503471c7ecea6d0aa3c4c6d50d700a8681056da0026e46d70cd73520ccac8"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/fixtures/lnd-regtest.json",
-      "bytes": 42868,
-      "sha256": "504687e5704929685842478895428d29b19e8284271c8038c0be74a6c1745cff"
+      "bytes": 45879,
+      "sha256": "0139bd9f81e06672047ec67c24a026ac9a0be4ffc15366bd2236ad170469f5ea"
     },
     {
       "bytes": 5541,
@@ -69,8 +69,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/lnd-regtest.mjs",
-      "bytes": 24583,
-      "sha256": "5b2d366ff7c19f7d76c2bbf1d8540f47ff768445605ab36b5d04385234422211"
+      "bytes": 27765,
+      "sha256": "fca69739f6b0491dbe124cae9c192a227d683f1f4cbb234e6add33fb472608d3"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/mainnet-usage.json",
@@ -183,9 +183,9 @@
       "sha256": "f7a01f9e4ec5386a869443001eccd00fc5df3db4c38c95e54869e242426e1211"
     },
     {
-      "bytes": 4426,
+      "bytes": 4485,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-lookup.mjs",
-      "sha256": "015b0680663bde1fdb669b886ac056fe5ef79674de61af830e9af01eea6d4f9a"
+      "sha256": "caefcfedafc2ab69a5cb22d1296e9b74cbdd76fc3934bedca7eb64fd2fabb746"
     },
     {
       "bytes": 9487,
@@ -193,9 +193,19 @@
       "sha256": "8f3e524ab8692323b81f5c849610ce33d4dbf745261cb5f585c504297407811d"
     },
     {
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.mjs",
+      "bytes": 3242,
+      "sha256": "0c42c9d174971fad97d4b637d3f63ff33bb2cc790d2dea1202af0d441796cc74"
+    },
+    {
+      "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.test.mjs",
+      "bytes": 6070,
+      "sha256": "7fa532239d1fe85ee550845796a9d1b3655af2002bc5965a51a9411bbf953879"
+    },
+    {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-regtest.test.mjs",
-      "bytes": 5631,
-      "sha256": "722612da36e784591342650ffcec227490009d36293c16b2e01566822bc12f3f"
+      "bytes": 7477,
+      "sha256": "52254062423429f1c7eb603c4408b5ddf7ddadf360372c92ca0cddd2b8b926e6"
     },
     {
       "bytes": 16310,

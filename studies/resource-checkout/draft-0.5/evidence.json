@@ -93,6 +93,10 @@
         "file": "qsr-checkout-profiles/lnd-regtest.test.mjs",
         "input": "fixtures/lnd-regtest.json"
       },
+      "lnd_payout": {
+        "cases": 4,
+        "file": "qsr-checkout-profiles/lnd-payout.test.mjs"
+      },
       "lnd_checkout_core": {
         "cases": 15,
         "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"

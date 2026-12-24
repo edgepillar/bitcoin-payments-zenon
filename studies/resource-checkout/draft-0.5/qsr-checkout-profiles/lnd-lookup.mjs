@@ -17,7 +17,8 @@ export function lndFixturePaymentId(hash) {
   return `fixture-lnd-${BigInt(`0x${hash}`).toString(36).padStart(50, '0')}`;
 }
 
-function lookupHash(paymentId) {
+/** Decode such an ID. Anything else gives null. */
+export function lookupHash(paymentId) {
   const match = identity.exec(paymentId);
   if (match === null) return null;
   let hash = 0n;
