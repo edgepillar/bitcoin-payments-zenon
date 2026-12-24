@@ -37,7 +37,7 @@ In four more cases the customer's node went away just before the provider releas
 
 - **`ACCEPTED` can mean two things.** Either the payment is only held and can still be canceled, or the preimage is out and the money is on its way. By default LND [shows both the same way](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/lnrpc/invoicesrpc/utils.go#L337-L349). The field [`preimage_released`](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/lnrpc/lightning.proto#L4156-L4166) tells them apart, and so does the option `--invoices.usestatuspendingsettle`. The adapter waits in both cases.
 - **A preimage does not prove that the provider was paid.** Where everything was lost, the provider had released the preimage and got nothing.
-- **The customer knows first.** The customer's node reported success 0.2 to 0.4 seconds before the provider's node reported `SETTLED`, in ten payments. A busy computer took longer. A payment in the last moment of a quote can therefore end as a refund.
+- **The customer knows first.** The customer's node reported success 0.3 to 0.6 seconds before the provider's node reported `SETTLED`, in ten payments. A busy computer took longer. A payment in the last moment of a quote can therefore end as a refund.
 - **A lookup shows the preimage of an unpaid invoice.** Even a credential that can do nothing else gets it. This is more than a leak. A node on the payment's way that knows the preimage can keep the money, while the customer's node reports success. A separate check with these nodes confirmed that.
 - **A paid invoice can be paid again.** LND refuses an ordinary second payment. If the payer has the preimage and sends it along, LND collects the money, even though it was not told to accept such payments. The journal does not notice it, because it no longer looks at a paid invoice.
 - **LND does not limit overpayment to twice the price.** It accepted three times the price. The limit is a rule of the journal.
@@ -60,12 +60,12 @@ The provider paid refund invoices of the customer.
 | 500 sats sent in two parts, and the channel with 200 of them closed | `SUCCEEDED`, although the customer collected only 300 sats |
 | 300 sats collected by the customer while the provider's node was off, and the channel closed before it learned the preimage | `FAILED`, although the customer collected everything |
 
-Most of these rows can mislead a program into paying twice or too little:
+Several of these rows can mislead a program into paying twice or too little:
 
 - **A success with the reason of a failure.** A program that reads `failure_reason` would call a paid refund failed. The new reader goes by `status`, the collected parts and the preimage.
-- **A success that is not complete.** The amount of a payment is only what was asked for. The reader adds up the parts that succeeded and reports `payout-partly-paid` if something is missing.
+- **A success that is not complete.** The amount of a payment is only what was asked for. The reader adds up the parts that succeeded and reports `payout-partly-paid` if something is missing. The customer may still have collected the missing part, as the case after the next one shows.
 - **A failure that is not final.** Whoever controls the node can send a failed payment again. The reader therefore opens the claim for another refund only one minute after the refund invoice has expired. Until then it reports `payout-failed-invoice-open`.
-- **A failure that is wrong.** If a channel closes while a refund is on its way, the customer may have been paid although LND reports `FAILED`. This happens only with parts that are too small for an own output in the closing transaction. LND's answer does not show it, so the operator has to rule it out.
+- **A failure that is wrong.** If a channel closes while a refund is on its way, the customer may have been paid although LND reports `FAILED`. LND's answer does not show it. If it was a channel of the provider and the part was too small for an own output in the closing transaction, the provider's money is gone, and a second refund costs it again. Otherwise the money comes back to the provider, and a node in between bears the loss. The operator can check the provider's channels, but not those between other nodes.
 - **A payment that LND has forgotten.** The reader reports `payout-unknown` and changes nothing. No program can tell a deleted refund from one that was never sent.
 
 If a refund turns out to be paid beside another one, the reader reports `payout-conflict`.
@@ -77,7 +77,7 @@ Four claims from the trial went through the reader on the real nodes. The 1,500 
 1. **Create the invoice first and record the quote second.** Show the invoice to the customer only after both. If the process stops in between, an invoice is left that nobody knows, and it expires. In the other order an order can be left without an invoice, and it stays in `openInvoices` for good. If it is certain that no invoice was ever created, close such an order with `recordCanceledInvoice()`. A refused quote leaves an unused invoice too, so limit quote requests first.
 2. **Let the invoice expire before the quote.** The quote can end early because of the task deadline, so work out the invoice's expiry from the same deadline. The margin has to cover the difference between LND's clock and the journal's, and the time to collect and observe a payment that arrives last. It cannot cover a restart of LND. A payment that is delayed by one becomes a refund.
 3. **Never delete payments from LND, and look refunds up on the node that sent them.** Otherwise a paid refund looks like one that was never sent.
-4. **Send a refund in one part, and check the channels before you accept a failure.** With `max_parts` set to 1 a refund cannot be paid in part. If a channel of the node closed since the refund was sent, do not go by `FAILED`. Ask the customer and decide by hand.
+4. **Send a refund in one part, and check the channels before you accept a failure.** With `max_parts` set to 1 a refund cannot be paid in part. If a channel of the node closed since the refund was sent, do not go by `FAILED`. Ask the customer what arrived and decide by hand. A customer can still be paid twice if a channel between other nodes closed. The provider then pays only once.
 5. **Do not let LND delete canceled invoices.** With `--gc-canceled-invoices-on-startup` or `--gc-canceled-invoices-on-the-fly` LND forgets unpaid invoices, so their orders can stay open in the journal. Invoices that had collected money were kept.
 6. **Check a refund invoice before you approve it.** Its amount has to be what is owed, its payment hash has to be the one in the payout ID, and LND must not know that hash yet. LND pays whatever the invoice asks for, and the journal cannot close a claim with another amount. Ask for a short expiry, because a failed refund waits for it.
 7. **Send a refund only while the node's channels are active.** In an earlier run, which is not part of the record, LND had just restarted and marked a refund as failed at once, because its channel was not ready. Reconnecting can take minutes.
@@ -89,7 +89,7 @@ Four claims from the trial went through the reader on the real nodes. The 1,500 
 
 - One LND version on one computer, with three nodes and no load. The times say nothing about the public network.
 - The cases with a lost channel used hold invoices, so that the release could be timed. For an ordinary invoice LND releases the preimage by itself as soon as all parts have arrived.
-- The lost parts had 100 to 250 sats. In a separate check the customer took back 20,000 and 50,000 sats on the chain after the time lock. LND and the journal behaved the same way, but that is not part of the record.
+- The lost parts of customer payments had 100 to 250 sats, and those of refunds 200 and 300. Larger ones were checked separately and are not part of the record. The customer took back 20,000 and 50,000 sats on the chain after the time lock, and LND and the journal behaved the same way. A refund of 20,000 sats was reported as `FAILED` although the customer had collected it.
 - On the real chain, LND may not collect 500 sats from a closed channel, because the fee can be higher.
 - The adapter and the reader take one node's answer as the truth. They have no connection code of their own, and nothing here was reviewed by an independent person.
 

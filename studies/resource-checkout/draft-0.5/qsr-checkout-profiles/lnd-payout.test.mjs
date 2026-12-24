@@ -103,6 +103,8 @@ test('an answer that does not fit the approved refund changes nothing', (t) => {
     answer(preimage, 'SUCCEEDED', { payment_hash: 'c3'.repeat(32) }),
     answer(preimage, 'SUCCEEDED', { value_msat: '11999' }),
     answer(preimage, 'SUCCEEDED', { value_msat: undefined }),
+    ...[undefined, [{ status: 'SUCCEEDED' }], [{ status: 'SUCCEEDED', route: { total_amt_msat: '12000' } }]].map((htlcs) =>
+      answer(preimage, 'SUCCEEDED', { htlcs })),
     answer(preimage, 'SUCCEEDED', { payment_preimage: noPreimage }),
     answer(preimage, 'SUCCEEDED', { payment_preimage: undefined }),
     ...['SUCCEEDED', 'IN_FLIGHT'].flatMap((status) => [

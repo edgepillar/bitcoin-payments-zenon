@@ -18,9 +18,9 @@
       "sha256": "c695b4856c7f22e6bf5dfd824c334123e2c610d889973e35cb4f5b73d81076b3"
     },
     {
-      "bytes": 36235,
+      "bytes": 36436,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "5bb0889c137f1fc301ce392e91ffc4f97facd1194a789ced5a7298643a79f926"
+      "sha256": "d2ef88224e3b79d957b28267a52ec9d31932debfebe1697ee286e14ef5f0126c"
     },
     {
       "bytes": 17758,
@@ -44,8 +44,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md",
-      "bytes": 12019,
-      "sha256": "548eb751037cd3b25f7b7479e2005b032d4c759af8886e10e97ba88599b79e63"
+      "bytes": 12613,
+      "sha256": "f1767b1e47c9a1d2a33570dd9c7d78a71c77a3e14c516ebfd9b0f92f045d3099"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md",
@@ -59,8 +59,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/fixtures/lnd-regtest.json",
-      "bytes": 49579,
-      "sha256": "4725c51617aae578d850eb5a77a7f9ae9d331626f78bac21fd27eae9872f7fd7"
+      "bytes": 50211,
+      "sha256": "43e535b33bbf4359004135c64785163cc73f68f49a75d41ab7b5c21e1caaddac"
     },
     {
       "bytes": 5541,
@@ -69,8 +69,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/lnd-regtest.mjs",
-      "bytes": 33845,
-      "sha256": "95a891150a24d44b04fd10d8770283255b4ed2df4afeadba6478942c47c3d6db"
+      "bytes": 33905,
+      "sha256": "aa8d175fce45b3e4443e3dce6a2e5e5064b6d839ad95c635e822682603933c1f"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/mainnet-usage.json",
@@ -194,13 +194,13 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.mjs",
-      "bytes": 5169,
-      "sha256": "16f2ecae2917c87f890e2742bfd73c5fe3b5bab671f2d52c6427640e7e5d8885"
+      "bytes": 5403,
+      "sha256": "a19f10176921187e2dcb8444804291d51e72fe52112f80823b69a6781dbe576f"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.test.mjs",
-      "bytes": 9433,
-      "sha256": "566b82ec471f0e02c5272e162823d6a48738f7912baec01f9908d395d8000f46"
+      "bytes": 9606,
+      "sha256": "de5a7ef046f945b4c8de2d6e9a9f25d154c50342edb13720d87ded732b5c181d"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-regtest.test.mjs",

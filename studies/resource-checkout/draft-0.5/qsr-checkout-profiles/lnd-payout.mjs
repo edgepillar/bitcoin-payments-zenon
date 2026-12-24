@@ -14,9 +14,10 @@ const outcomes = new Map([
 export const trackPath = (hash) =>
   `/v2/router/track/${Buffer.from(hash, 'hex').toString('base64').replaceAll('+', '-').replaceAll('/', '_')}`;
 
-// What the customer collected. The amount of the payment itself is only what was asked for.
-const collectedMsat = ({ htlcs }) => htlcs.filter(({ status }) => status === 'SUCCEEDED')
-  .reduce((sum, { route }) => sum + Number(route.total_amt_msat) - Number(route.total_fees_msat), 0);
+// What LND knows that the customer collected. The amount of the payment itself is only what was asked for. An answer
+// without the parts or their amounts gives NaN.
+const collectedMsat = ({ htlcs }) => !Array.isArray(htlcs) ? NaN : htlcs.filter((htlc) => htlc?.status === 'SUCCEEDED')
+  .reduce((sum, { route }) => sum + Number(route?.total_amt_msat) - Number(route?.total_fees_msat), 0);
 
 /**
  * Reads what became of an approved refund and records it in the journal. The payout is identified by the payment hash
@@ -24,8 +25,8 @@ const collectedMsat = ({ htlcs }) => htlcs.filter(({ status }) => status === 'SU
  * into its time limit can still succeed, and LND then shows the reason of a failure beside it.
  *
  * LND lets a failed payment be sent again. So a failure is recorded, and the claim opened for another refund, only once
- * nobody can pay the refund invoice any more. Even so, a failure proves nothing if a channel closed while the refund was
- * on its way. The caller has to rule that out.
+ * nobody can pay the refund invoice any more. Even so, the customer may have been paid if a channel closed while the
+ * refund was on its way. LND's answer does not show that.
  */
 export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clock }) {
   if (typeof journal?.observeCompensation !== 'function' || typeof readFixtureLookup !== 'function' || typeof clock !== 'function') {
@@ -72,7 +73,9 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         if (!hex32.test(preimage) || createHash('sha256').update(Buffer.from(preimage, 'hex')).digest('hex') !== hash) {
           return result('invalid-observation');
         }
-        if (collectedMsat(payment) < observation.amountMsat) return result('payout-partly-paid');
+        const collected = collectedMsat(payment);
+        if (!Number.isSafeInteger(collected)) return result('invalid-observation');
+        if (collected < observation.amountMsat) return result('payout-partly-paid');
         observation.receiptId = lndFixturePaymentId(preimage);
       }
       let recorded;

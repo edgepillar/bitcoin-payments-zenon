@@ -509,10 +509,11 @@ async function refundSucceeds(order, first) {
 /** Close a channel without its other side, as a node does after its peer has been gone for too long. */
 async function forceClose(from, to) {
   const { channels } = await call(from, 'GET', '/v1/channels');
-  const point = channels.find((channel) => channel.remote_pubkey === nodes[to].key).channel_point.replace(':', '/');
+  const [txid, index] = channels.find((channel) => channel.remote_pubkey === nodes[to].key).channel_point.split(':');
   const closing = new AbortController();
-  request(from, 'DELETE', `/v1/channels/${point}?force=true`, undefined, undefined, closing.signal).catch(() => {});
-  await until('the closing transaction is sent', async () => (await chain('getrawmempool')).length > 0);
+  request(from, 'DELETE', `/v1/channels/${txid}/${index}?force=true`, undefined, undefined, closing.signal).catch(() => {});
+  await until('the closing transaction is sent', async () =>
+    (await chain('gettxspendingprevout', [[{ txid, vout: Number(index) }]]))[0].spendingtxid);
   closing.abort();
   await mine(1);
   say(`${from} closed its channel with ${to}`);
