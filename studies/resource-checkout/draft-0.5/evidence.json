@@ -88,6 +88,11 @@
         "cases": 7,
         "file": "qsr-checkout-profiles/lnd-lookup.test.mjs"
       },
+      "lnd_regtest": {
+        "cases": 15,
+        "file": "qsr-checkout-profiles/lnd-regtest.test.mjs",
+        "input": "fixtures/lnd-regtest.json"
+      },
       "lnd_checkout_core": {
         "cases": 15,
         "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"

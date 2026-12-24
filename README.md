@@ -19,6 +19,7 @@ Have you needed Zenon Plasma recently? Please [share what you tried and whether 
 | [Architecture](studies/resource-checkout/docs/architecture.md) | Exact delivery object, order binding, inventory, signer and recovery contract |
 | [Experiment plan](studies/resource-checkout/docs/experiment-plan.md) | BTC funding, task completion, economics, privacy and stop conditions |
 | [Mainnet usage](studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md) | How often accounts need Plasma, which route they use and how long a provider's QSR stays committed |
+| [LND trial](studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md) | How the Lightning side behaves with real LND nodes on a private test network, and what an operator has to set up |
 | [Critical review](studies/resource-checkout/docs/critical-review.md) | Corrections to earlier claims and remaining objections |
 | [Ecosystem context](studies/resource-checkout/docs/ecosystem-context.md) | Relevant developments with source, release and activation kept distinct |
 | [Sources](studies/resource-checkout/evidence/sources.md) | Public primary references and exact source scope; [JSON](studies/resource-checkout/evidence/sources.json) |

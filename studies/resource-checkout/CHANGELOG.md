@@ -1,5 +1,11 @@
 # Changelog
 
+## Draft 0.5.1 trial with real LND nodes
+
+- Run the LND adapter and the journal against three real LND v0.22.0-beta nodes on a private regtest network. Every answer was handled correctly, including payments that lost a part after the preimage was released, so the adapter is unchanged. The script and the recorded answers are included, and CI replays them.
+- Document what LND's answers do not make obvious. By default a released payment looks like one that can still be canceled. A lookup shows the preimage of an unpaid invoice. A refund that succeeded can still carry the reason of a failure.
+- List what an operator has to set up, such as the order of invoice and quote.
+
 ## Draft 0.5.1 mainnet usage
 
 - Count how often the receive task occurs on mainnet, which Plasma route accounts use and how long a provider's QSR stays committed. In 90 days, 47 accounts were sent ZNN by another account, only five in the last 30 days. In our judgement this speaks for stopping the paid receive card, unless the interviews show a need that the chain does not.

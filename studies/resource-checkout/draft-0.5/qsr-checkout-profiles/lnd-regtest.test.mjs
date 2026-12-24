@@ -1,0 +1,92 @@
+// Replays the answers that real LND nodes gave on a private test network. See ../draft-0.5-lnd-regtest.md.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createJournal, readReconciliation } from '../qsr-checkout-journal/journal.mjs';
+import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
+import { createLndFixtureObserver, lndFixturePaymentId } from './lnd-lookup.mjs';
+
+const scratch = process.env.SPV_TASK_SCRATCH;
+assert.ok(scratch, 'The replay requires registered scratch files');
+const recorded = JSON.parse(readFileSync(new URL('../fixtures/lnd-regtest.json', import.meta.url), 'utf8'));
+const { priceMsat, cases, refunds } = recorded;
+const { network, receiver } = fixtureProfile;
+const orderId = 'fixture-regtest-order';
+
+function replay(t, name) {
+  const { paymentHash, quoteLifetimeMs, createdAt, observations } = cases[name];
+  let now = createdAt;
+  const path = join(scratch, `lnd-regtest-${name}.sqlite`);
+  const journal = createJournal(path, {
+    clock: () => now,
+    policy: { inventoryUnits: 10, allocationUnits: 10, priceMsat, quoteLifetimeMs, maxUnpaidQuotes: 1, maxReservedUnits: 10 },
+  });
+  t.after(() => journal.close());
+  journal.quote({ orderId, paymentId: lndFixturePaymentId(paymentHash), beneficiary: 'fixture-regtest-beneficiary' });
+  const outcomes = observations.map(({ at, invoice }) => {
+    now = at;
+    const { orderId: _, ...outcome } = createLndFixtureObserver({
+      journal, readFixtureLookup: () => invoice && { network, issuer: receiver, invoice },
+    }).observeOrder(orderId);
+    return outcome;
+  });
+  assert.deepEqual(outcomes, observations.map(({ outcome }) => outcome), 'The replay differs from the live run');
+  const { paidMsat, inventory } = journal.readOrder(orderId);
+  return {
+    states: observations.map(({ invoice }) => invoice?.state ?? null), last: outcomes.at(-1), paidMsat: paidMsat ?? null, inventory,
+    listed: readReconciliation(path, { includePending: true }).openInvoices.length === 1,
+  };
+}
+
+const job = { status: 'job-recorded', job: 'ready' };
+const claim = (reason) => ({ status: 'liability-recorded', reason });
+const unpaid = (invoiceState) => ({ status: 'not-settled', invoiceState });
+
+// Name, last outcome, recorded amount, inventory, and whether the order still waits for its invoice.
+for (const [name, last, paidMsat, inventory, listed] of [
+  ['no-invoice', { status: 'unobserved' }, null, 'reserved', true],
+  ['exact', job, 500_000, 'committed', false],
+  ['two-parts', job, 500_000, 'committed', false],
+  ['below-price', unpaid('open'), null, 'reserved', true],
+  ['excess', job, 750_000, 'committed', false],
+  ['above-double', claim('overpaid'), 1_500_000, 'released', false],
+  ['after-quote-expiry', claim('quote-expired'), 500_000, 'released', false],
+  ['unpaid', unpaid('canceled'), null, 'released', false],
+  ['one-part-missing', unpaid('canceled'), null, 'released', false],
+  ['hold-canceled', unpaid('canceled'), null, 'released', false],
+  ['part-lost', claim('underpaid'), 300_000, 'released', false],
+  ['part-lost-price-kept', job, 500_000, 'committed', false],
+  ['all-lost', unpaid('canceled'), null, 'released', false],
+  ['claimed-on-chain', job, 500_000, 'committed', false],
+]) {
+  test(`recorded LND answers: ${name}`, (t) => {
+    const result = replay(t, name);
+    assert.deepEqual({ ...result, states: undefined }, { states: undefined, last, paidMsat, inventory, listed });
+    // Money counts only once LND reports a final state.
+    const firstPaid = cases[name].observations.findIndex(({ outcome }) => ['job-recorded', 'liability-recorded'].includes(outcome.status));
+    assert.ok(firstPaid === -1 || ['SETTLED', 'CANCELED'].includes(result.states[firstPaid]));
+  });
+}
+
+test('the record shows the traps that the page describes', () => {
+  // LND hides PENDING_SETTLE unless an option is set. Only preimage_released tells the two kinds of ACCEPTED apart.
+  const released = cases['part-lost'].observations.map(({ invoice }) => [invoice.state, invoice.preimage_released]);
+  assert.deepEqual(released.filter((entry, index) => String(entry) !== String(released[index - 1])), [
+    ['OPEN', false], ['ACCEPTED', false], ['ACCEPTED', true], ['PENDING_SETTLE', true], ['ACCEPTED', true], ['CANCELED', true],
+  ]);
+  const lost = cases['all-lost'].observations.at(-1).invoice;
+  assert.deepEqual([lost.state, lost.preimage_released, lost.amt_paid_msat], ['CANCELED', true, '0']);
+  // A returned payment stays in the total of a canceled invoice.
+  assert.equal(cases['hold-canceled'].observations.at(-1).invoice.amt_paid_msat, '500000');
+  // A refund that ran into its time limit can still succeed, and LND then adds the reason of a failure.
+  const late = refunds['timeout-then-settle'];
+  assert.deepEqual([late.afterTimeout.status, late.sendAgain.http, late.later.status, late.later.failureReason],
+    ['IN_FLIGHT', 409, 'SUCCEEDED', 'FAILURE_REASON_TIMEOUT']);
+  const restarted = refunds['provider-restarted'];
+  assert.deepEqual([restarted.afterRestart.status, restarted.sendAgain.http, restarted.later.status], ['IN_FLIGHT', 409, 'SUCCEEDED']);
+  assert.deepEqual([refunds['failed-then-paid'].after.status, refunds['failed-then-paid'].afterSecond.status], ['FAILED', 'SUCCEEDED']);
+  // Cleaning up canceled invoices removes unpaid ones and keeps every one that collected money.
+  for (const name of ['unpaid', 'canceled-later']) assert.equal(recorded.afterCleanUp[name].http, 404);
+  assert.equal(recorded.afterCleanUp['part-lost'].amt_paid_msat, '300000');
+});

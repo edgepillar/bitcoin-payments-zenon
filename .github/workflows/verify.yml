@@ -73,6 +73,8 @@ jobs:
           scratch="$(mktemp -d "$RUNNER_TEMP/draft-05-replay.XXXXXX")"
           cp -- "$STUDY_DIRECTORY/fixtures/provider-vm.json" "$scratch/provider-vm.json"
           for file in lnd-{same-second,same-second-expiry,unpaid,canceled,pending-duplicate,retained,collected} provider-vm-replay \
+            lnd-regtest-{no-invoice,exact,two-parts,below-price,excess,above-double,after-quote-expiry,unpaid,one-part-missing} \
+            lnd-regtest-{hold-canceled,part-lost,part-lost-price-kept,all-lost,claimed-on-chain} \
             lnd-core-{invoice,overpaid,excess,window,conflict,late,timeout,unresolved,lateness,skew,behind,payout,failed,upgrade,reasons} \
             zenon-controls-{ceiling,unsigned,authority,frontier-only,task-price,shortfall,buyer,upgrade} \
             guards-{admission,blind,signing,replaced,kept,kept-ordinary,reclaim,returns,overtaken,unopened} \
@@ -86,6 +88,7 @@ jobs:
           done
           SPV_TASK_SCRATCH="$scratch" node --test --test-reporter=tap \
             "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-lookup.test.mjs" \
+            "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-regtest.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-native/qsr-provider-vm-replay.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-profiles/lnd-checkout-core.test.mjs" \
             "$STUDY_DIRECTORY/qsr-checkout-journal/zenon-plasma-controls.test.mjs" \
