@@ -201,7 +201,8 @@ const laterPaymentSchema = `
 `;
 
 // What it takes to send an approved refund and to judge its failure, so that a restart loses nothing. The text of the
-// invoice is needed only while the payout is open. Without it nobody can send a refund again that already has an outcome.
+// invoice is needed only until the Lightning node knows the payment. Without it nobody can send the refund again, even if
+// the node forgets the payment later.
 const refundInvoiceSchema = `
   CREATE TABLE refund_invoices (
     payout_id TEXT PRIMARY KEY,
@@ -439,8 +440,10 @@ function readRefundInvoice(db, payoutId) {
 // LND reads no invoice that is longer than this.
 const longestInvoice = 7_089;
 
-function checkRefundInvoice(invoice, amountMsat, createdAt) {
+function checkRefundInvoice(invoice, payoutId, amountMsat, createdAt) {
   const { paymentRequest, expiresAt, closedChannels } = invoice;
+  // The payout is looked up by its payment hash. Another invoice would be paid without anybody noticing.
+  requireCondition(invoice.payoutId === payoutId, 'the refund invoice belongs to another payout');
   requireCondition(typeof paymentRequest === 'string' && paymentRequest.length <= longestInvoice && /^ln[a-z0-9]+$/.test(paymentRequest),
     'the text of the refund invoice is required in small letters');
   // What is owed can have changed since the invoice was checked, and LND pays whatever an invoice asks for.
@@ -564,7 +567,8 @@ function openDatabase(path, creating) {
     const version = db.prepare('PRAGMA user_version').get().user_version;
     requireCondition(creating ? version === 0 : supportedVersion(version),
       'unexpected database schema version');
-    db.exec('PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;');
+    // The text of a refund invoice must not stay in the file once it was removed.
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON;');
     const mode = db.prepare('PRAGMA journal_mode = TRUNCATE').get().journal_mode;
     requireCondition(mode === 'truncate', 'the rollback journal could not be configured');
     db.exec('PRAGMA synchronous = FULL;');
@@ -1291,35 +1295,49 @@ class Journal {
    * What the journal knows about one payout of an order. Its status is `open`, `paid`, `partly-paid` or `failed`. What a former
    * payout paid can still be recorded while no other one was approved for its claim. Then it is replaceable. It is decided once
    * an operator recorded what the customer collected, also if that was nothing. The refundInvoice is null if none was approved
-   * with the payout, and it has no paymentRequest any more once the payout has an outcome.
+   * with the payout. It has no paymentRequest any more once the Lightning node knew the payment or the payout has an outcome.
    */
   readPayoutStatus(orderId, payoutId) {
+    // Another process may record an outcome between two of these reads.
+    this.#db.exec('BEGIN');
+    try {
+      return this.#payoutStatus(orderId, payoutId);
+    } finally {
+      this.#db.exec('COMMIT');
+    }
+  }
+
+  #payoutStatus(orderId, payoutId) {
     const order = this.#order(orderId);
     const former = this.#formerPayout(orderId, payoutId);
     const claim = this.#claim(order, former ? former.laterPayment === true : this.#isLaterPayout(orderId, payoutId), payoutId);
     const terms = { paymentId: order.paymentId, refundInvoice: readRefundInvoice(this.#db, payoutId) };
     if (former) {
-      const { status, destination, collectedMsat = 0, amountMsat } = former;
+      const { status, approvalId, destination, collectedMsat = 0, amountMsat } = former;
       return {
         status, replaceable: claim !== null && claim.payout === null, decided: this.#lastDecision(payoutId) !== undefined,
-        collectedMsat, amountMsat, destination, ...terms,
+        collectedMsat, amountMsat, approvalId, destination, ...terms,
       };
     }
     if (claim.payout?.payoutId !== payoutId) return null;
-    const { payoutReceiptId, destination } = claim.payout;
-    return { status: payoutReceiptId === null ? 'open' : 'paid', replaceable: false, amountMsat: claim.owedMsat, destination, ...terms };
+    const { payoutReceiptId, approvalId, destination } = claim.payout;
+    return {
+      status: payoutReceiptId === null ? 'open' : 'paid', replaceable: false, amountMsat: claim.owedMsat, approvalId, destination, ...terms,
+    };
   }
 
   /**
-   * Keep when an approved refund was first seen as failed, and return that time. Null forgets it, because the refund is on its
-   * way again or was paid. A time in the future comes from a clock that was wrong, so the new one replaces it.
+   * Record that the Lightning node knows a refund, and since when it was seen as failed. Without a time the refund is on its way
+   * or was paid. A time in the future comes from a clock that was wrong, so the new one replaces it. Returns the time that counts.
    */
-  noteFailedPayout(payoutId, seenAt) {
-    if (seenAt !== null) integer(seenAt, 'seenAt', 0);
+  notePayoutSeen(payoutId, failedAt = null) {
+    if (failedAt !== null) integer(failedAt, 'failedAt', 0);
     return this.#write(() => {
       this.#db.prepare(`
-        UPDATE refund_invoices SET failed_since = CASE WHEN ?1 IS NULL THEN NULL ELSE min(COALESCE(failed_since, ?1), ?1) END WHERE payout_id = ?2
-      `).run(seenAt, payoutId);
+        UPDATE refund_invoices SET payment_request = NULL,
+          failed_since = CASE WHEN ?1 IS NULL THEN NULL ELSE min(COALESCE(failed_since, ?1), ?1) END
+        WHERE payout_id = ?2
+      `).run(failedAt, payoutId);
       return readRefundInvoice(this.#db, payoutId)?.failedSince ?? null;
     });
   }
@@ -1334,7 +1352,8 @@ class Journal {
     const { payoutId, payoutReceiptId } = payout;
     const known = readRefundInvoice(this.#db, payoutId);
     if (known || payoutReceiptId !== null) {
-      requireCondition(payoutReceiptId !== null || known.paymentRequest === paymentRequest, 'the refund was approved with another invoice');
+      requireCondition(payoutReceiptId !== null || (known.expiresAt === expiresAt && [paymentRequest, null].includes(known.paymentRequest)),
+        'the refund was approved with another invoice');
       return;
     }
     requireCondition(approvedNow || closedChannels.length === 0, 'an invoice that is added later must name no closed channels');
@@ -1376,7 +1395,8 @@ class Journal {
 
   /**
    * Approve one payout for a claim. The refundInvoice comes from checkLndFixtureRefundInvoice(). It is kept with the approval,
-   * so that the refund can be sent and observed after a restart. An approval that is repeated authorizes nothing.
+   * so that the refund can be sent and observed after a restart. Without one, neither is possible for a Lightning refund that
+   * fails. An approval that is repeated authorizes nothing.
    */
   beginCompensation({
     orderId, paymentId, amountMsat, network, provider, approvalId, destination, payoutId,
@@ -1399,7 +1419,7 @@ class Journal {
         claim.owedMsat === amountMsat && amountMsat > 0 &&
         network === fixtureProfile.network && provider === fixtureProfile.receiver,
       'compensation approval does not match the original payment liability');
-      if (refundInvoice !== undefined) checkRefundInvoice(refundInvoice, amountMsat, order.createdAt);
+      if (refundInvoice !== undefined) checkRefundInvoice(refundInvoice, payoutId, amountMsat, order.createdAt);
       const existing = claim.payout;
       if (existing) {
         requireCondition(existing.approvalId === approvalId && existing.destination === destination &&

@@ -43,7 +43,8 @@ function replay(t, name) {
       approvalId: `fixture-approval-${index}`, destination: `fixture-destination-${index}`, payoutId: lndFixturePaymentId(payout.paymentHash),
       // The text of the invoice is not in the record.
       refundInvoice: {
-        paymentRequest: 'lnbcrt1fixture', amountMsat: payout.amountMsat, expiresAt: payout.invoiceExpiresAt, closedChannels: payout.closedChannels,
+        payoutId: lndFixturePaymentId(payout.paymentHash), paymentRequest: 'lnbcrt1fixture', amountMsat: payout.amountMsat,
+        expiresAt: payout.invoiceExpiresAt, closedChannels: payout.closedChannels,
       },
     };
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);

@@ -37,6 +37,29 @@ function closedChannels(readFixtureLookup) {
   return points.every((point) => typeof point === 'string') ? points : null;
 }
 
+/** What a refund invoice asks for, or only a status if it cannot be used for a refund. The lookup may throw. */
+function decodeRefundInvoice(paymentRequest, readFixtureLookup) {
+  // The customer supplies this text, and it becomes a part of the path. QR codes often hold it in capitals.
+  if (typeof paymentRequest !== 'string' || !/^(ln[a-z0-9]+|LN[A-Z0-9]+)$/.test(paymentRequest)) {
+    return { status: 'refund-invoice-invalid' };
+  }
+  const invoiceText = paymentRequest.toLowerCase();
+  const response = readFixtureLookup({ method: 'GET', path: `/v1/payreq/${invoiceText}` });
+  if (response === null || response === undefined) return { status: 'refund-invoice-invalid' };
+  const decoded = trusted(response, 'decoded');
+  const expiresAt = 1_000 * (Number(decoded?.timestamp) + Number(decoded?.expiry));
+  if (!hex32.test(decoded?.payment_hash) || !Number.isSafeInteger(expiresAt) || !decoded.features) {
+    return { status: 'invalid-observation' };
+  }
+  // A payment of an AMP invoice has a hash of its own, so the refund could not be found by the hash of the invoice.
+  if (decoded.features[30] || decoded.features[31]) return { status: 'refund-invoice-invalid' };
+  const payoutId = lndFixturePaymentId(decoded.payment_hash);
+  return {
+    hash: decoded.payment_hash,
+    refundInvoice: { payoutId, paymentRequest: invoiceText, amountMsat: Number(decoded.num_msat), expiresAt, closedChannels: [] },
+  };
+}
+
 /**
  * Checks a refund invoice of the customer before it is approved. LND pays whatever an invoice asks for, and the journal
  * cannot close a claim with another amount. A `refund-ready` answer holds the payoutId and the refundInvoice for the approval.
@@ -46,32 +69,30 @@ function closedChannels(readFixtureLookup) {
 export function checkLndFixtureRefundInvoice({
   paymentRequest, owedMsat, readFixtureLookup, clock, minLifetimeMs = 300_000, maxLifetimeMs = 90_000_000,
 }) {
-  // The customer supplies this text, and it becomes a part of the path. QR codes often hold it in capitals.
-  if (typeof paymentRequest !== 'string' || !/^(ln[a-z0-9]+|LN[A-Z0-9]+)$/.test(paymentRequest)) {
-    return { status: 'refund-invoice-invalid' };
-  }
-  const invoiceText = paymentRequest.toLowerCase();
   try {
-    const response = readFixtureLookup({ method: 'GET', path: `/v1/payreq/${invoiceText}` });
-    if (response === null || response === undefined) return { status: 'refund-invoice-invalid' };
-    const decoded = trusted(response, 'decoded');
-    const expiresAt = 1_000 * (Number(decoded?.timestamp) + Number(decoded?.expiry));
-    if (!hex32.test(decoded?.payment_hash) || !Number.isSafeInteger(expiresAt) || !decoded.features) {
-      return { status: 'invalid-observation' };
-    }
-    // A payment of an AMP invoice has a hash of its own, so the refund could not be found by the hash of the invoice.
-    if (decoded.features[30] || decoded.features[31]) return { status: 'refund-invoice-invalid' };
-    if (decoded.num_msat !== String(owedMsat)) return { status: 'refund-wrong-amount' };
-    const lifetimeMs = expiresAt - clock();
+    const { status, hash, refundInvoice } = decodeRefundInvoice(paymentRequest, readFixtureLookup);
+    if (status) return { status };
+    if (refundInvoice.amountMsat !== owedMsat) return { status: 'refund-wrong-amount' };
+    const lifetimeMs = refundInvoice.expiresAt - clock();
     if (lifetimeMs <= 0 || lifetimeMs < minLifetimeMs || lifetimeMs > maxLifetimeMs) return { status: 'refund-wrong-expiry' };
-    const known = readFixtureLookup({ method: 'GET', path: trackPath(decoded.payment_hash) });
+    const known = readFixtureLookup({ method: 'GET', path: trackPath(hash) });
     if (known !== null && known !== undefined) return { status: 'refund-already-known' };
     const channels = closedChannels(readFixtureLookup);
     if (channels === null) return { status: 'invalid-observation' };
-    return {
-      status: 'refund-ready', payoutId: lndFixturePaymentId(decoded.payment_hash),
-      refundInvoice: { paymentRequest: invoiceText, amountMsat: owedMsat, expiresAt, closedChannels: channels },
-    };
+    return { status: 'refund-ready', payoutId: refundInvoice.payoutId, refundInvoice: { ...refundInvoice, closedChannels: channels } };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+/**
+ * Reads the invoice of a refund that was approved without it, so that the approval can be repeated with it. Nobody knows any
+ * more which channels were closed before that refund. So it names none, and every closed one leaves a failure to the operator.
+ */
+export function readLndFixtureRefundInvoice({ paymentRequest, readFixtureLookup }) {
+  try {
+    const { status, refundInvoice } = decodeRefundInvoice(paymentRequest, readFixtureLookup);
+    return status ? { status } : { status: 'refund-decoded', payoutId: refundInvoice.payoutId, refundInvoice };
   } catch {
     return { status: 'unavailable' };
   }
@@ -108,25 +129,31 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       }
       const known = journal.readPayoutStatus(orderId, payoutId);
       if (known === null) throw new TypeError('The payout was never approved');
-      // LND does not know the payment. A request can still be on its way, and a paid refund that was deleted from LND looks
-      // the same. So this alone is no failure.
-      if (response === null || response === undefined) return result('payout-unknown');
+      const { status: recorded, paymentId, destination, refundInvoice } = known;
+      if (response === null || response === undefined) {
+        // A request can still be on its way, and a paid refund that was deleted from LND looks the same. So this alone is no
+        // failure. An open refund loses the text of its invoice once LND knows the payment. Then LND has forgotten it since.
+        return result(recorded === 'open' && refundInvoice?.paymentRequest === null ? 'payout-forgotten' : 'payout-unknown');
+      }
       const payment = trusted(response, 'payment');
       const state = outcomes.get(payment?.status);
       if (state === undefined || payment.payment_hash !== hash) return result('invalid-observation');
-      const { paymentId, destination, refundInvoice } = known;
-      if (state !== 'failed' && refundInvoice?.failedSince != null) journal.noteFailedPayout(payoutId, null);
+      if (refundInvoice !== null && state !== 'failed' && (refundInvoice.paymentRequest !== null || refundInvoice.failedSince !== null)) {
+        journal.notePayoutSeen(payoutId);
+      }
       // Money on its way for anything but the open approval would be paid beside it.
-      if (state === 'in-flight') return result(['open', 'paid'].includes(known.status) ? 'payout-in-flight' : 'payout-conflict');
-      if (known.status === 'partly-paid' || (known.decided && state === 'confirmed')) {
+      if (state === 'in-flight') return result(['open', 'paid'].includes(recorded) ? 'payout-in-flight' : 'payout-conflict');
+      if (recorded === 'partly-paid' || (known.decided && state === 'confirmed')) {
         // An operator already recorded what the customer collected. LND cannot know that better, so its answer changes nothing.
         const { collectedMsat: recordedMsat, amountMsat } = known;
         return { ...result(recordedMsat === amountMsat ? 'payout-confirmed' : 'payout-partly-paid'), recordedMsat, collectedMsat: collectedMsat(payment) };
       }
       if (state === 'failed') {
-        if (refundInvoice === null) return result('refund-invoice-missing');
+        if (refundInvoice === null) {
+          return result({ open: 'refund-invoice-missing', paid: 'payout-conflict', failed: 'payout-failed' }[recorded]);
+        }
         const { expiresAt, failedSince: seenAt } = refundInvoice;
-        const failedSince = seenAt !== null && seenAt <= askedAt ? seenAt : journal.noteFailedPayout(payoutId, askedAt);
+        const failedSince = seenAt !== null && seenAt <= askedAt ? seenAt : journal.notePayoutSeen(payoutId, askedAt);
         if (askedAt < Math.max(expiresAt, failedSince) + failureMarginMs) return result('payout-failed-waiting');
         let closed;
         try {
@@ -152,20 +179,20 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         observation.receiptId = lndFixturePaymentId(preimage);
         if (collected < observation.amountMsat) {
           // Ask the customer what arrived. Then recordPartialPayout() keeps the rest owed, unless another refund was approved.
-          if (known.status === 'paid') return result('payout-confirmed');
-          const recordable = known.status === 'open' || known.replaceable;
+          if (recorded === 'paid') return result('payout-confirmed');
+          const recordable = recorded === 'open' || known.replaceable;
           return { ...result(recordable ? 'payout-partly-paid' : 'payout-conflict'), collectedMsat: collected, receiptId: observation.receiptId };
         }
       }
-      let recorded;
+      let outcome;
       try {
-        recorded = journal.observeCompensation(orderId, observation);
+        outcome = journal.observeCompensation(orderId, observation);
       } catch (error) {
         if (error instanceof PayoutConflictError) return result('payout-conflict');
         throw error;
       }
-      const matches = recorded.payoutId === payoutId &&
-        (state === 'confirmed' ? recorded.payoutReceiptId === observation.receiptId : recorded.failed === true);
+      const matches = outcome.payoutId === payoutId &&
+        (state === 'confirmed' ? outcome.payoutReceiptId === observation.receiptId : outcome.failed === true);
       return result(matches ? `payout-${state}` : 'invalid-observation');
     },
   });

@@ -3,9 +3,10 @@
 ## Draft 0.5.1 refunds after a restart
 
 - Keep the invoice of a refund in the journal, together with its expiry, the channels that were closed at its check and the time at which a failure was first seen. An operator had to save the first three, and the last one was lost with the process. A job that starts a new process for every look never recorded a failure.
-- Refuse a refund invoice at the approval if the amount that is owed has changed since the check. LND would have paid the old amount.
+- Refuse a refund invoice at the approval if it belongs to another refund, or if the amount that is owed has changed since the check. LND would have paid it all the same.
 - List every open refund in the report, so that a new process knows what to look up. The reader needs only the order and the refund.
-- Remove the text of a refund invoice from the record once the refund has an outcome.
+- Remove the text of a refund invoice from the journal once LND knows the payment, so that nobody can send it again from there. If LND does not know such a payment any more, the reader reports it as forgotten. It used to look like one that was never sent.
+- Read the invoice of an older refund with a function instead of by hand.
 - Journals upgrade to v30 and v31.
 
 ## Draft 0.5.1 claims that could not be closed

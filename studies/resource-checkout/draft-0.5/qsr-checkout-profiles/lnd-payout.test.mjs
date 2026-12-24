@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createJournal, readReconciliation, reopenJournal } from '../qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import { lndFixturePaymentId } from './lnd-lookup.mjs';
-import { checkLndFixtureRefundInvoice, createLndFixturePayoutObserver } from './lnd-payout.mjs';
+import { checkLndFixtureRefundInvoice, createLndFixturePayoutObserver, readLndFixtureRefundInvoice } from './lnd-payout.mjs';
 
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The payout cases require registered scratch files');
@@ -58,7 +59,9 @@ function claim(t, name) {
         approvalId: `fixture-payout-approval-${number}`, destination: `fixture-payout-destination-${number}`,
         payoutId: lndFixturePaymentId(sha256(preimage)), ...fields,
       };
-      approval.refundInvoice ??= { paymentRequest: `lnbcrt1fixture${number}`, amountMsat: approval.amountMsat, expiresAt, closedChannels: ['old:0'] };
+      approval.refundInvoice ??= {
+        payoutId: approval.payoutId, paymentRequest: `lnbcrt1fixture${number}`, amountMsat: approval.amountMsat, expiresAt, closedChannels: ['old:0'],
+      };
       assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
       return approval;
     },
@@ -218,13 +221,15 @@ test('a refund of a later payment goes through the same reader', (t) => {
   const again = f.approve(2, second, { reason: 'paid-again' });
   const open = () => f.openRefunds().map(({ payoutId }) => payoutId).sort();
   assert.deepEqual(open(), [own.payoutId, again.payoutId].sort());
+  const text = (refund) => f.journal.readPayoutStatus(orderId, refund.payoutId).refundInvoice.paymentRequest;
+  assert.equal(f.observe(again, answer(second, 'FAILED')), 'payout-failed-waiting');
+  assert.deepEqual([own, again].map(text), ['lnbcrt1fixture1', null]);
   assert.equal(f.observe(own, answer(first, 'FAILED')), 'payout-failed-waiting');
   const kept = f.journal.readPayoutStatus(orderId, own.payoutId);
-  assert.equal(f.observe(again, answer(second, 'FAILED')), 'payout-failed-waiting');
   assert.equal(f.observe(again, answer(second, 'IN_FLIGHT')), 'payout-in-flight');
   assert.equal(f.observe(again, answer(second, 'SUCCEEDED')), 'payout-confirmed');
   // The outcome of one refund changes nothing about the other one.
-  assert.deepEqual([kept.refundInvoice.failedSince, kept.refundInvoice.paymentRequest], [11_500, 'lnbcrt1fixture1']);
+  assert.equal(kept.refundInvoice.failedSince, 11_500);
   assert.deepEqual(f.journal.readPayoutStatus(orderId, own.payoutId), kept);
   assert.deepEqual(open(), [own.payoutId]);
   assert.deepEqual([f.owed(), f.paid()], ['12000', '12000']);
@@ -277,13 +282,16 @@ test('a restart loses nothing that an open refund needs', (t) => {
   f.restart();
   // The process stopped before it could send the refund. The journal names the refund and still has its invoice.
   assert.deepEqual(f.openRefunds(), [{ orderId, payoutId }]);
-  const { amountMsat: _, ...kept } = refundInvoice;
-  assert.deepEqual(known().refundInvoice, { ...kept, failedSince: null });
-  assert.equal(f.observe(refund, () => null), 'payout-unknown');
+  const { paymentRequest, closedChannels } = refundInvoice;
+  const { approvalId, refundInvoice: kept } = known();
+  assert.deepEqual([approvalId, kept], [refund.approvalId, { paymentRequest, expiresAt, closedChannels, failedSince: null }]);
+  for (const attempt of ['first', 'repeated']) assert.equal(f.observe(refund, () => null), 'payout-unknown', attempt);
+  assert.equal(known().refundInvoice.paymentRequest, paymentRequest);
   // An approval that is repeated keeps the first invoice and the channels that were closed at its check.
   assert.equal(f.journal.beginCompensation({ ...refund, refundInvoice: { ...refundInvoice, closedChannels: ['old:0', 'new:1'] } }).executionAuthorized, false);
   assert.deepEqual(known().refundInvoice.closedChannels, ['old:0']);
-  assert.throws(() => f.journal.beginCompensation({ ...refund, refundInvoice: { ...refundInvoice, paymentRequest: 'lnbcrt1other' } }), /another invoice/);
+  const repeat = (fields) => f.journal.beginCompensation({ ...refund, refundInvoice: { ...refundInvoice, ...fields } });
+  for (const fields of [{ paymentRequest: 'lnbcrt1other' }, { expiresAt: expiresAt + 1 }]) assert.throws(() => repeat(fields), /another invoice/);
   // A new process for every look still gets further, because the journal keeps when the failure was first seen.
   const failsAt = (now, status) => { f.restart(); f.time(now); assert.equal(f.observe(refund, answer(first, 'FAILED')), status, String(now)); };
   failsAt(expiresAt + 30_000, 'payout-failed-waiting');
@@ -291,26 +299,72 @@ test('a restart loses nothing that an open refund needs', (t) => {
   // A clock that was far ahead must not hold the claim until then.
   assert.equal(f.observe(refund, answer(first, 'IN_FLIGHT')), 'payout-in-flight');
   assert.equal(known().refundInvoice.failedSince, null);
-  for (const wrong of [undefined, -1, 1.5]) assert.throws(() => f.journal.noteFailedPayout(payoutId, wrong), /seenAt/);
-  assert.equal(f.journal.noteFailedPayout(payoutId, 9_000_000_000_000), 9_000_000_000_000);
+  for (const wrong of ['1', -1, 1.5]) assert.throws(() => f.journal.notePayoutSeen(payoutId, wrong), /failedAt/);
+  assert.equal(f.journal.notePayoutSeen(payoutId, 9_000_000_000_000), 9_000_000_000_000);
   failsAt(100_000, 'payout-failed-waiting');
-  assert.equal(f.journal.noteFailedPayout(payoutId, 100_001), 100_000);
+  assert.equal(f.journal.notePayoutSeen(payoutId, 100_001), 100_000);
   failsAt(159_999, 'payout-failed-waiting');
   failsAt(160_000, 'payout-failed');
-  // A refund with an outcome has no invoice any more that somebody could send again.
-  assert.deepEqual([f.openRefunds(), known().refundInvoice.paymentRequest], [[], null]);
+  assert.deepEqual(f.openRefunds(), []);
   const next = f.approve(2, second);
   assert.equal(f.observe(next, answer(second, 'SUCCEEDED')), 'payout-confirmed');
-  assert.deepEqual([f.openRefunds(), known(next.payoutId).refundInvoice.paymentRequest], [[], null]);
+  assert.deepEqual(f.openRefunds(), []);
   assert.equal(f.journal.beginCompensation(next).executionAuthorized, false);
   assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
+});
+
+test('nobody can send a refund again from the journal once LND knew it', (t) => {
+  const preimage = 'fb'.repeat(32);
+  const lost = answer(preimage, 'SUCCEEDED', { htlcs: [part('SUCCEEDED', 7_000)] });
+  // As long as a real one, because SQLite overwrites the place of a short text by chance.
+  const paymentRequest = `lnbcrt1${'fixture'.repeat(45)}`;
+  for (const [name, seen, status] of [
+    ['way', answer(preimage, 'IN_FLIGHT'), 'payout-in-flight'], ['failure', answer(preimage, 'FAILED'), 'payout-failed-waiting'],
+    ['part', lost, 'payout-partly-paid'],
+  ]) {
+    const f = claim(t, `seen-${name}`);
+    const payoutId = lndFixturePaymentId(sha256(preimage));
+    const refund = f.approve(1, preimage, { refundInvoice: { payoutId, paymentRequest, amountMsat, expiresAt, closedChannels: ['old:0'] } });
+    const text = () => f.journal.readPayoutStatus(orderId, refund.payoutId).refundInvoice.paymentRequest;
+    const inFile = () => readFileSync(f.path, 'latin1').includes('fixturefixture');
+    assert.deepEqual([f.observe(refund, answer(preimage, 'IN_FLIGHT', {}, { issuer: 'fixture-other-provider' })), text(), inFile()],
+      ['invalid-observation', paymentRequest, true]);
+    assert.deepEqual([f.observe(refund, seen), text(), inFile()], [status, null, false]);
+    // LND lost the payment. Sent again it would fail, because the customer's node refuses a paid invoice. That must not open the claim.
+    f.restart();
+    f.time(invoiceClosedAt);
+    assert.equal(f.observe(refund, () => null), 'payout-forgotten');
+    assert.equal(f.journal.beginCompensation(refund).executionAuthorized, false);
+    assert.deepEqual([text(), f.openRefunds().length, f.owed()], [null, 1, '12000']);
+  }
+  // An outcome that an operator records by hand removes the text of that refund alone.
+  const f = claim(t, 'seen-never');
+  const [never, later, last] = ['fb', 'fc', 'fd'].map((byte) => byte.repeat(32));
+  const texts = (...refunds) => refunds.map(({ payoutId }) => f.journal.readPayoutStatus(orderId, payoutId).refundInvoice.paymentRequest);
+  const own = f.approve(1, never);
+  f.journal.recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat: 2 * amountMsat });
+  const again = f.approve(2, later, { reason: 'paid-again' });
+  f.journal.observeCompensation(orderId, { ...own, state: 'failed' });
+  assert.deepEqual(texts(own, again), [null, 'lnbcrt1fixture2']);
+  // It was never sent, so LND has not forgotten it.
+  assert.equal(f.observe(own, () => null), 'payout-unknown');
+  const next = f.approve(3, last);
+  f.journal.observeCompensation(orderId, { ...next, state: 'confirmed', receiptId: lndFixturePaymentId(last) });
+  assert.deepEqual(texts(next, again), [null, 'lnbcrt1fixture2']);
+  f.journal.recordPartialPayout(orderId, {
+    payoutId: again.payoutId, receiptId: lndFixturePaymentId(later), collectedMsat: 5_000, decisionId: 'fixture-seen-decision',
+  });
+  assert.deepEqual(texts(again), [null]);
 });
 
 test('an approval takes only an invoice that fits it, and an older one can get its invoice later', (t) => {
   const f = claim(t, 'invoice');
   const [first, second] = ['fb'.repeat(32), 'fc'.repeat(32)];
-  const good = { paymentRequest: 'lnbcrt1fixture', amountMsat, expiresAt, closedChannels: ['old:0'] };
+  const [payoutId, olderId] = [first, second].map((preimage) => lndFixturePaymentId(sha256(preimage)));
+  const good = { payoutId, paymentRequest: 'lnbcrt1fixture', amountMsat, expiresAt, closedChannels: ['old:0'] };
   for (const [fields, message] of [
+    // The reader would look for one payment while LND pays another one.
+    [{ payoutId: olderId }, /belongs to another payout/], [{ payoutId: undefined }, /belongs to another payout/],
     // What is owed can change between the check of an invoice and its approval.
     [{ amountMsat: amountMsat + 1 }, /asks for another amount/], [{ amountMsat: undefined }, /asks for another amount/],
     ...[undefined, '20000', 20, 11_500].map((wrong) => [{ expiresAt: wrong }, /in milliseconds/]),
@@ -323,7 +377,10 @@ test('an approval takes only an invoice that fits it, and an older one can get i
   // Without an invoice only a success can be recorded.
   const { refundInvoice: _, ...approval } = f.approve(1, first, { refundInvoice: { ...good, paymentRequest: `lnbc${'1'.repeat(7_085)}` } });
   f.journal.observeCompensation(orderId, { ...approval, state: 'failed' });
-  const older = { ...approval, approvalId: 'fixture-payout-approval-old', destination: 'fixture-payout-destination-old', payoutId: lndFixturePaymentId(sha256(second)) };
+  const bare = { ...approval, approvalId: 'fixture-payout-approval-bare', payoutId: lndFixturePaymentId(sha256('fe'.repeat(32))) };
+  f.journal.beginCompensation(bare);
+  f.journal.observeCompensation(orderId, { ...bare, state: 'failed' });
+  const older = { ...approval, approvalId: 'fixture-payout-approval-old', destination: 'fixture-payout-destination-old', payoutId: olderId };
   assert.equal(f.journal.beginCompensation(older).executionAuthorized, true);
   assert.equal(f.journal.readPayoutStatus(orderId, older.payoutId).refundInvoice, null);
   f.time(invoiceClosedAt);
@@ -331,8 +388,23 @@ test('an approval takes only an invoice that fits it, and an older one can get i
   assert.equal(f.observe(older, failed), 'refund-invoice-missing');
   assert.equal(f.observe(older, answer(second, 'IN_FLIGHT')), 'payout-in-flight');
   // Nobody knows any more which channels were closed before it was sent, so each of them counts.
-  assert.throws(() => f.journal.beginCompensation({ ...older, refundInvoice: good }), /must name no closed channels/);
-  assert.equal(f.journal.beginCompensation({ ...older, refundInvoice: { ...good, closedChannels: [] } }).executionAuthorized, false);
+  assert.throws(() => f.journal.beginCompensation({ ...older, refundInvoice: { ...good, payoutId: olderId } }), /must name no closed channels/);
+  const decoded = { payment_hash: sha256(second), num_msat: '12000', timestamp: '10', expiry: '10', features: { 9: {} } };
+  const read = (fields, paymentRequest = 'LNBCRT1OLDER') => readLndFixtureRefundInvoice({
+    paymentRequest, readFixtureLookup: ({ path }) => {
+      assert.equal(path, '/v1/payreq/lnbcrt1older');
+      return fields && { network, issuer: receiver, decoded: { ...decoded, ...fields } };
+    },
+  });
+  assert.deepEqual([read(null).status, read({ expiry: undefined }).status, read({}, 'lnbc1/..').status], ['refund-invoice-invalid', 'invalid-observation', 'refund-invoice-invalid']);
+  assert.equal(readLndFixtureRefundInvoice({ paymentRequest: 'lnbc1', readFixtureLookup: () => { throw new Error('refused'); } }).status, 'unavailable');
+  // An invoice of another refund for the same amount is refused.
+  assert.throws(() => f.journal.beginCompensation({ ...older, refundInvoice: read({ payment_hash: sha256(first) }).refundInvoice }), /belongs to another payout/);
+  const { status, ...invoice } = read({});
+  assert.deepEqual([status, invoice], ['refund-decoded', {
+    payoutId: olderId, refundInvoice: { payoutId: olderId, paymentRequest: 'lnbcrt1older', amountMsat, expiresAt, closedChannels: [] },
+  }]);
+  assert.equal(f.journal.beginCompensation({ ...older, ...invoice }).executionAuthorized, false);
   assert.equal(f.observe(older, failed), 'payout-failed-waiting');
   f.time(invoiceClosedAt + 60_000);
   assert.equal(f.observe(older, failed), 'payout-failed-channel-closed');
@@ -341,8 +413,11 @@ test('an approval takes only an invoice that fits it, and an older one can get i
   const paid = { ...older, approvalId: 'fixture-payout-approval-paid', payoutId: lndFixturePaymentId(sha256('fd'.repeat(32))) };
   f.journal.beginCompensation(paid);
   assert.equal(f.observe(paid, answer('fd'.repeat(32), 'SUCCEEDED')), 'payout-confirmed');
-  assert.equal(f.journal.beginCompensation({ ...paid, refundInvoice: good }).executionAuthorized, false);
+  assert.equal(f.journal.beginCompensation({ ...paid, refundInvoice: { ...good, payoutId: paid.payoutId } }).executionAuthorized, false);
   assert.equal(f.journal.readPayoutStatus(orderId, paid.payoutId).refundInvoice, null);
+  // A refund with a known outcome needs none for its answer either.
+  assert.equal(f.observe(paid, answer('fd'.repeat(32), 'FAILED')), 'payout-conflict');
+  assert.equal(f.observe(bare, answer('fe'.repeat(32), 'FAILED')), 'payout-failed');
   assert.equal(Object.hasOwn(readReconciliation(f.path), 'openRefunds'), false);
 });
 
@@ -412,7 +487,7 @@ test('a refund invoice is checked before its approval', () => {
     });
   const ready = {
     status: 'refund-ready', payoutId: lndFixturePaymentId(hash),
-    refundInvoice: { paymentRequest: 'lnbcrt120n1fixture', amountMsat, expiresAt: 20_000, closedChannels: ['a:0', 'b:0', 'c:0'] },
+    refundInvoice: { payoutId: lndFixturePaymentId(hash), paymentRequest: 'lnbcrt120n1fixture', amountMsat, expiresAt: 20_000, closedChannels: ['a:0', 'b:0', 'c:0'] },
   };
   assert.deepEqual(check(), ready);
   assert.deepEqual(check({ request: 'LNBCRT120N1FIXTURE' }), ready);

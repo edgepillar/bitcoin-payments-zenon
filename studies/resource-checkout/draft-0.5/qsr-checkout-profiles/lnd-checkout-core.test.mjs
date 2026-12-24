@@ -560,7 +560,7 @@ test('money that arrives after the settlement is owed beside the order and refun
   assert.equal(f.journal.observeCompensation(orderId, failed).failed, true);
   assert.equal(collect(12_000).laterPayments[0].amountMsat, 7_000);
   // The refund that was recorded as failed arrived after all. Its money counts, so only the rest is approved.
-  const terms = { paymentId, destination: intent.destination, refundInvoice: null };
+  const terms = { approvalId: intent.approvalId, paymentId, destination: intent.destination, refundInvoice: null };
   assert.deepEqual(f.journal.readPayoutStatus(orderId, intent.payoutId),
     { status: 'failed', replaceable: true, decided: false, collectedMsat: 0, amountMsat: 6_000, ...terms });
   for (const attempt of ['first', 'repeated']) assert.equal(confirm(f, intent, 'fixture-late-receipt'), 'fixture-late-receipt', attempt);
@@ -570,7 +570,7 @@ test('money that arrives after the settlement is owed beside the order and refun
   assert.equal(f.journal.beginCompensation(second).executionAuthorized, true);
   assert.deepEqual([intent, second].map(({ payoutId }) => f.journal.readPayoutStatus(orderId, payoutId)),
     [{ status: 'partly-paid', replaceable: false, decided: false, collectedMsat: 6_000, amountMsat: 6_000, ...terms },
-      { status: 'open', replaceable: false, amountMsat: 1_000, ...terms }]);
+      { status: 'open', replaceable: false, amountMsat: 1_000, ...terms, approvalId: second.approvalId }]);
   assert.equal(f.journal.readPayoutStatus(orderId, 'fixture-unknown-payout'), null);
   for (const attempt of ['first', 'repeated']) assert.equal(confirm(f, second), orderId + '-receipt', attempt);
   assert.throws(() => f.journal.observeCompensation(orderId, { ...second, state: 'failed' }), /confirmed payout cannot fail/);

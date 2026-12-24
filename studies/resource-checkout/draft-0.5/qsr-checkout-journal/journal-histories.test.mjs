@@ -650,7 +650,7 @@ function createHistory(path, seed, terms) {
   // The text names the payout, so that a mix-up is noticed.
   const refundText = (payoutId) => `lnbcrt1${payoutId.replaceAll('-', '')}`;
   const refundInvoice = ({ payoutId, amountMsat }) =>
-    ({ paymentRequest: refundText(payoutId), amountMsat, expiresAt: 4_000_000_000_000, closedChannels: [] });
+    ({ payoutId, paymentRequest: refundText(payoutId), amountMsat, expiresAt: 4_000_000_000_000, closedChannels: [] });
 
   function check() {
     const openRefunds = [];
