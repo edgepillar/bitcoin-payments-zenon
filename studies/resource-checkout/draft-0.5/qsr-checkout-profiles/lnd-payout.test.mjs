@@ -182,6 +182,9 @@ test('a refund that lost a part is not confirmed', (t) => {
   // That also holds if the operator learned that nothing arrived.
   const decide = (amount, decisionId) =>
     f.journal.recordPartialPayout(orderId, { payoutId: approval.payoutId, receiptId, collectedMsat: amount, decisionId });
+  f.time(invoiceClosedAt - 1);
+  assert.throws(() => decide(0, 'fixture-payout-nothing'), /can still be paid/);
+  f.time(invoiceClosedAt);
   decide(0, 'fixture-payout-nothing');
   const { status: nothing, recordedMsat: none } = f.read(approval, answer(preimage, 'SUCCEEDED'));
   assert.deepEqual([nothing, none, f.owed(), f.paid()], ['payout-partly-paid', 0, '12000', '0']);
@@ -337,6 +340,15 @@ test('nobody can send a refund again from the journal once LND knew it', (t) => 
     assert.equal(f.journal.beginCompensation(refund).executionAuthorized, false);
     assert.deepEqual([text(), f.openRefunds().length, f.owed()], [null, 1, '12000']);
   }
+  // One process asked LND before another one sent the refund and saw it there. That is not forgotten.
+  const g = claim(t, 'seen-race');
+  const sent = g.approve(1, preimage);
+  assert.equal(g.observe(sent, () => {
+    assert.equal(g.observe(sent, answer(preimage, 'IN_FLIGHT')), 'payout-in-flight');
+    return null;
+  }), 'payout-unknown');
+  assert.equal(g.observe(sent, () => null), 'payout-forgotten');
+
   // An outcome that an operator records by hand removes the text of that refund alone.
   const f = claim(t, 'seen-never');
   const [never, later, last] = ['fb', 'fc', 'fd'].map((byte) => byte.repeat(32));
@@ -344,6 +356,11 @@ test('nobody can send a refund again from the journal once LND knew it', (t) => 
   const own = f.approve(1, never);
   f.journal.recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat: 2 * amountMsat });
   const again = f.approve(2, later, { reason: 'paid-again' });
+  // Without the journal's refusal an operator could approve another refund while this one can still be paid.
+  f.time(invoiceClosedAt - 1);
+  assert.throws(() => f.journal.observeCompensation(orderId, { ...own, state: 'failed' }), /can still be paid/);
+  assert.deepEqual(texts(own), ['lnbcrt1fixture1']);
+  f.time(invoiceClosedAt);
   f.journal.observeCompensation(orderId, { ...own, state: 'failed' });
   assert.deepEqual(texts(own, again), [null, 'lnbcrt1fixture2']);
   // It was never sent, so LND has not forgotten it.
@@ -376,6 +393,7 @@ test('an approval takes only an invoice that fits it, and an older one can get i
   }
   // Without an invoice only a success can be recorded.
   const { refundInvoice: _, ...approval } = f.approve(1, first, { refundInvoice: { ...good, paymentRequest: `lnbc${'1'.repeat(7_085)}` } });
+  f.time(invoiceClosedAt);
   f.journal.observeCompensation(orderId, { ...approval, state: 'failed' });
   const bare = { ...approval, approvalId: 'fixture-payout-approval-bare', payoutId: lndFixturePaymentId(sha256('fe'.repeat(32))) };
   f.journal.beginCompensation(bare);

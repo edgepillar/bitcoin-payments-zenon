@@ -214,9 +214,15 @@ function createHistory(path, seed, terms) {
 
   // The Lightning node gives up on a payout, or the customer collects only a part of it. Either way only a new approval may
   // pay what is left. Returns what was collected, or null if neither happened.
+  const closed = ({ refundInvoice: { expiresAt } }) => now >= expiresAt + 60_000;
   function loseReply(claim) {
     if (chance(fault)) {
-      assert.equal(journal.observeCompensation(claim.orderId, { ...claim, state: 'failed' }).failed, true);
+      const fail = () => journal.observeCompensation(claim.orderId, { ...claim, state: 'failed' });
+      if (!closed(claim)) {
+        assert.throws(fail, /can still be paid/);
+        return null;
+      }
+      assert.equal(fail().failed, true);
       return 0;
     }
     if (claim.amountMsat === 1 || !chance(2 * fault)) return null;
@@ -241,6 +247,10 @@ function createHistory(path, seed, terms) {
     const collectedMsat = pick([0, before, claim.amountMsat, Math.floor(random() * (claim.amountMsat + 1))]);
     const decision = { payoutId: claim.payoutId, receiptId, collectedMsat, decisionId: id('decision') };
     const tell = () => journal.recordPartialPayout(order.orderId, decision);
+    if (collectedMsat === 0 && !closed(claim)) {
+      assert.throws(tell, /can still be paid/);
+      return;
+    }
     if ((again ? order.again : order).approval !== undefined || collectedMsat - before > owes) {
       assert.throws(tell, (error) => error instanceof PayoutConflictError);
       return;
@@ -571,7 +581,7 @@ function createHistory(path, seed, terms) {
         provider: receiver, reason: record.liability, fuseId: record.fuseId ?? undefined,
         shortfallHeight: record.shortfallHeight, minEligibleHeight: record.minEligibleHeight,
       };
-      claim.refundInvoice = refundInvoice(claim);
+      claim.refundInvoice = refundInvoice(claim, order);
       // An excess waits until its Fuse is final. Every other claim is already owed in full.
       const block = blocks.get(order.fuseSlot);
       const excess = record.liability === 'overpaid' && record.job === 'delivered';
@@ -619,7 +629,7 @@ function createHistory(path, seed, terms) {
         ...again.approval, orderId: order.orderId, paymentId: order.paymentId, amountMsat: again.owed, network, provider: receiver,
         reason: 'paid-again',
       };
-      claim.refundInvoice = refundInvoice(claim);
+      claim.refundInvoice = refundInvoice(claim, order);
       assert.equal(journal.beginCompensation(claim).executionAuthorized, !started);
       const collected = loseReply(claim);
       if (collected === null && !chance(0.7)) return;
@@ -649,8 +659,8 @@ function createHistory(path, seed, terms) {
 
   // The text names the payout, so that a mix-up is noticed.
   const refundText = (payoutId) => `lnbcrt1${payoutId.replaceAll('-', '')}`;
-  const refundInvoice = ({ payoutId, amountMsat }) =>
-    ({ payoutId, paymentRequest: refundText(payoutId), amountMsat, expiresAt: 4_000_000_000_000, closedChannels: [] });
+  const refundInvoice = ({ payoutId, amountMsat }, { createdAt }) =>
+    ({ payoutId, paymentRequest: refundText(payoutId), amountMsat, expiresAt: createdAt + 30_000, closedChannels: [] });
 
   function check() {
     const openRefunds = [];

@@ -1,11 +1,8 @@
 import { createHash } from 'node:crypto';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
-import { PayoutConflictError } from '../qsr-checkout-journal/journal.mjs';
+import { PayoutConflictError, refundFailureMarginMs } from '../qsr-checkout-journal/journal.mjs';
 import { lndFixturePaymentId, lookupHash } from './lnd-lookup.mjs';
 
-// LND refuses an expired invoice by its own clock, which may run behind this one. It also reports a failure a moment before
-// it lists the channel that caused it. So a failure has to stand for this long, counted from both.
-const failureMarginMs = 60_000;
 const hex32 = /^[a-f0-9]{64}$/;
 const outcomes = new Map([
   ['INITIATED', 'in-flight'], ['IN_FLIGHT', 'in-flight'], ['SUCCEEDED', 'confirmed'], ['FAILED', 'failed'],
@@ -119,6 +116,8 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
     observePayout({ orderId, payoutId }) {
       const hash = lookupHash(payoutId);
       if (hash === null) throw new TypeError('The payout must name the payment hash of the refund invoice');
+      const before = journal.readPayoutStatus(orderId, payoutId);
+      if (before === null) throw new TypeError('The payout was never approved');
       const askedAt = clock();
       const result = (status) => ({ status, orderId, payoutId });
       let response;
@@ -128,12 +127,13 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         return result('unavailable');
       }
       const known = journal.readPayoutStatus(orderId, payoutId);
-      if (known === null) throw new TypeError('The payout was never approved');
       const { status: recorded, paymentId, destination, refundInvoice } = known;
       if (response === null || response === undefined) {
         // A request can still be on its way, and a paid refund that was deleted from LND looks the same. So this alone is no
-        // failure. An open refund loses the text of its invoice once LND knows the payment. Then LND has forgotten it since.
-        return result(recorded === 'open' && refundInvoice?.paymentRequest === null ? 'payout-forgotten' : 'payout-unknown');
+        // failure. An open refund loses the text of its invoice once it was seen in LND. If that was before this question, LND
+        // has forgotten it since. Otherwise another process may have sent and seen it in the meantime.
+        const forgotten = recorded === 'open' && before.refundInvoice?.paymentRequest === null;
+        return result(forgotten ? 'payout-forgotten' : 'payout-unknown');
       }
       const payment = trusted(response, 'payment');
       const state = outcomes.get(payment?.status);
@@ -154,7 +154,7 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         }
         const { expiresAt, failedSince: seenAt } = refundInvoice;
         const failedSince = seenAt !== null && seenAt <= askedAt ? seenAt : journal.notePayoutSeen(payoutId, askedAt);
-        if (askedAt < Math.max(expiresAt, failedSince) + failureMarginMs) return result('payout-failed-waiting');
+        if (askedAt < Math.max(expiresAt, failedSince) + refundFailureMarginMs) return result('payout-failed-waiting');
         let closed;
         try {
           closed = closedChannels(readFixtureLookup);

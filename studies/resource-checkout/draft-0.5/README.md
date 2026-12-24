@@ -131,8 +131,8 @@ Record a failure only when the payout can never succeed. The [refund reader](qsr
 | `payout-failed-waiting` | LND reports `FAILED`, so [no HTLC is in flight and none was settled](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L206-L230). But LND [allows a failed payment to be tried again](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L75-L77). Never do that. No other refund can be approved until one minute after the invoice has expired and one minute after the reader first saw the failure. The journal keeps that time through a restart. |
 | `payout-failed` | The failure is recorded, and the claim is open for one new approval. The customer can still have been paid if a channel between other nodes closed, which the provider's node does not show. The provider then pays only once. If the customer reports that, [record it](#refunds-that-arrived-in-part) before another refund is approved. |
 | `payout-failed-channel-closed` | A channel of the node closed since the refund invoice was checked, so the customer [may have been paid](draft-0.5-lnd-regtest.md#refunds) although LND reports a failure. Nothing is recorded. [Ask what arrived](#refunds-that-arrived-in-part). |
-| `payout-unknown` | LND does not know the payment, and the reader never saw it there. It was never sent, the request is still on its way, or LND lost it. See [when to send it](#a-refund-after-a-restart). Only if it is certain that it was never sent, wait until one minute after its invoice has expired and record the failure with `observeCompensation()`. |
-| `payout-forgotten` | The reader saw this payment in LND before, and now LND does not know it. It was deleted, or another node answers. Nothing is recorded. Never send it again. [Ask what arrived](#refunds-that-arrived-in-part). |
+| `payout-unknown` | LND does not know the payment. An open refund was never sent, its request is still on its way, or LND lost it before the reader saw it. See [when to send it](#a-refund-after-a-restart). If it is certain that it was never sent and its invoice has expired, record the failure with `observeCompensation()`. |
+| `payout-forgotten` | The reader saw this payment in LND before, and now LND does not know it. It was deleted, or another node answers. Nothing is recorded. Never send it again. Look first on the node that sent it. If the payment is lost there, [ask what arrived](#refunds-that-arrived-in-part). |
 | `refund-invoice-missing` | LND reports `FAILED`, but the open refund was approved without its invoice, for example before v30. Nothing is recorded. [Add the invoice](#a-refund-after-a-restart). |
 | `payout-conflict` | A refund that is not the open one was paid or is on its way, or LND reports a paid one as failed. Stop and compare LND's payments with the journal. The customer may be paid twice. Do not approve another refund before that is clear. If a former refund arrived and less is still owed than it paid, use `recordPartialPayout()` with what is still owed, plus what was already recorded for this refund. This closes the claim, and the surplus is a loss that the journal does not show. |
 | `invalid-observation` | The answer does not fit the approval, for example because the refund invoice asked for another amount. Nothing is recorded, and the claim stays open for the operator. |
@@ -147,13 +147,13 @@ The journal keeps the refund invoice with the approval: its text, its expiry and
 - The invoice is still valid.
 - The [other rules for sending](draft-0.5-lnd-regtest.md#what-an-operator-has-to-set-up) are met.
 
-If any of it is in doubt, ask the customer first. A refund that LND has forgotten would fail when it is sent again, because the customer's node refuses a paid invoice. It would then look like one that never arrived, and the customer would be paid twice.
+If the invoice has expired, see `payout-unknown` in the table above. If anything else is in doubt, ask the customer first. A refund that LND has forgotten would fail when it is sent again, because the customer's node refuses a paid invoice. It would then look like one that never arrived, and the customer would be paid twice.
 
-Send the `refundInvoice.paymentRequest` that `readPayoutStatus()` returns. If an earlier request was only slow, LND refuses one of the two, because it [starts no payment twice](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L57-L83) unless the first one failed.
+Send the `refundInvoice.paymentRequest` that `readPayoutStatus()` returns, and run the reader right after it. The journal knows that a refund was sent only from the reader. If an earlier request was only slow, LND refuses one of the two, because it [starts no payment twice](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L57-L83) unless the first one failed.
 
 Once the reader sees the payment in LND, or the refund has an outcome, the journal removes the text. Nobody can send that refund again from there. An invoice names the customer's node, so [keep the journal private](../docs/architecture.md).
 
-A refund that was approved without its invoice, for example before v30, cannot be sent from the journal, and the reader cannot record its failure. Read the invoice with `readLndFixtureRefundInvoice()` and repeat the approval with the same fields and the `payoutId` and `refundInvoice` of the answer. `readPayoutStatus()` returns the original `approvalId` and `destination`. If the text of the invoice is lost, LND shows it as the `payment_request` of the payment. Nobody knows any more which channels were closed before that refund, so every closed one leaves a failure to the operator.
+A refund that was approved without its invoice, for example before v30, cannot be sent from the journal, and the reader cannot record its failure. Read the invoice with `readLndFixtureRefundInvoice()` and repeat the approval with the same fields and the `payoutId` and `refundInvoice` of the answer. `readPayoutStatus()` returns the original `approvalId` and `destination`. If the text of the invoice is lost, LND shows it as the `payment_request` of the payment. Nobody knows any more which channels were closed before that refund, so every closed one leaves a failure to the operator. The journal also does not know whether the reader saw such a refund before its invoice was added. If the invoice names no amount, the approval refuses it, and the outcome has to be recorded by hand.
 
 ### Refunds that arrived in part
 
@@ -161,9 +161,11 @@ LND cannot say for certain what a customer collected once a channel closed. Wait
 
 | The customer collected | Record |
 | --- | --- |
-| Nothing | The failure, with `observeCompensation()` and the state `failed`. |
+| Nothing | The failure, with `observeCompensation()` and the state `failed`. The refund may still be on its way, so the customer's node must not show it as pending either. |
 | A part | The amount, with `recordPartialPayout()` and a new `decisionId`. The rest stays owed and can be approved once more. |
 | Everything | The payout as `confirmed`, with `observeCompensation()`. |
+
+The journal refuses to record that nothing arrived until one minute after the refund invoice has expired. If it does not have the invoice, wait that long yourself.
 
 Both of the last two need a `receiptId`. It is the preimage of the refund, encoded with `lndFixturePaymentId()`. The reader returns it if LND knows it. Otherwise ask the customer for it, and check that its SHA-256 is the payment hash.
 

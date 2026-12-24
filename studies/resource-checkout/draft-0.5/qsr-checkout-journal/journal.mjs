@@ -437,6 +437,12 @@ function readRefundInvoice(db, payoutId) {
   return row ? { ...row, closedChannels: JSON.parse(row.closedChannels) } : null;
 }
 
+/**
+ * LND refuses an expired invoice by its own clock, which may run behind this one. It also reports a failure a moment before it
+ * lists the channel that caused it. So a failure counts only this long after both.
+ */
+export const refundFailureMarginMs = 60_000;
+
 // LND reads no invoice that is longer than this.
 const longestInvoice = 7_089;
 
@@ -1342,6 +1348,13 @@ class Journal {
     });
   }
 
+  // Nobody can know before that a refund will not be paid, whatever the node or the customer says.
+  #requireClosedInvoice(payoutId) {
+    const invoice = readRefundInvoice(this.#db, payoutId);
+    requireCondition(invoice === null || this.#clock() >= invoice.expiresAt + refundFailureMarginMs,
+      'a refund can still be paid until one minute after its invoice has expired');
+  }
+
   #forgetRefundText(payoutId) {
     this.#db.prepare('UPDATE refund_invoices SET payment_request = NULL WHERE payout_id = ?').run(payoutId);
   }
@@ -1440,8 +1453,9 @@ class Journal {
 
   /**
    * Record the outcome of an approved payout. A confirmed one closes the claim. One that failed for good opens the claim
-   * for a new approval. If a payout is confirmed that was recorded as failed or in part, its money counts as well, as long as
-   * no other payout was approved. Any other observation changes nothing.
+   * for a new approval. That is refused while its refund invoice can still be paid. If a payout is confirmed that was
+   * recorded as failed or in part, its money counts as well, as long as no other payout was approved. Any other observation
+   * changes nothing.
    */
   observeCompensation(orderId, observation) {
     return this.#write(() => {
@@ -1480,6 +1494,7 @@ class Journal {
       if (!matches(intent, claim.owedMsat)) return intent;
       if (state === 'failed') {
         if (intent.payoutReceiptId !== null) throw new PayoutConflictError('a confirmed payout cannot fail');
+        this.#requireClosedInvoice(payoutId);
         claim.reopen();
         this.#forgetRefundText(payoutId);
         this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?, ?)').run(payoutId, orderId, intent.approvalId,
@@ -1536,6 +1551,7 @@ class Journal {
         reopen = claim.reopen;
       }
       requireCondition(collectedMsat > 0 || former.status === 'partly-paid', 'a failed payout has nothing to correct');
+      if (collectedMsat === 0) this.#requireClosedInvoice(payoutId);
       requireCondition(collectedMsat <= former.amountMsat, 'a payout cannot pay more than was approved');
       const knownReceipt = former.payoutReceiptId ?? null;
       requireCondition(decisionId !== receiptId && !this.#decisionIdentityUsed(decisionId) && (collectedMsat === 0 ||
