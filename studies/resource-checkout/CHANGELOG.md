@@ -1,5 +1,10 @@
 # Changelog
 
+## Draft 0.5.1 mainnet usage
+
+- Count how often the receive task occurs on mainnet, which Plasma route accounts use and how long a provider's QSR stays committed. In 90 days, 47 accounts were sent ZNN by another account, only five in the last 30 days. In our judgement this speaks for stopping the paid receive card, unless the interviews show a need that the chain does not.
+- Add the observed time until a fusion can be canceled to the assumed one. Momentums have been slower since 15 November, so it now takes about 15 hours.
+
 ## Draft 0.5.1 reasons for refusals
 
 - Name the reason when a Fuse, CancelFuse or receive cannot start. A receive used to return nothing, and a block with an outdated Plasma price was reported as a held account, so an operator could wait for something that never came.

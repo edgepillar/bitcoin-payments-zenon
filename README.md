@@ -8,7 +8,7 @@ The Draft 0.3 core proposal is unchanged. Draft 0.4 adds a [protocol, signer and
 
 The proposal tests a BTC checkout for an existing Zenon resource service. Lightning carries the payment; the provider fuses its own QSR for the customer's chosen beneficiary. The possible benefit is removing a QSR acquisition step for someone who already needs that service. Free sponsorship and proof of work may eliminate the paid market.
 
-There is no demonstrated general Zenon advantage over Lightning for ordinary BTC payments, no measured demand and no established route to broad adoption. The current recommendation is bounded discovery, not an implementation or funding commitment. Generic Lightning fulfillment and recovery findings could be useful even if this particular paid service fails.
+There is no demonstrated general Zenon advantage over Lightning for ordinary BTC payments, no demonstrated demand and no established route to broad adoption. A [count of all mainnet blocks over 90 days](studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md) finds the receive task so rarely that the planned pilot looks out of reach. The current recommendation is bounded discovery, not an implementation or funding commitment. Generic Lightning fulfillment and recovery findings could be useful even if this particular paid service fails.
 
 Have you needed Zenon Plasma recently? Please [share what you tried and whether it worked in time](https://github.com/edgepillar/bitcoin-payments-zenon/issues/16). "The free option was fine" is just as useful as a problem.
 
@@ -18,6 +18,7 @@ Have you needed Zenon Plasma recently? Please [share what you tried and whether 
 | [Proposal](studies/resource-checkout/docs/proposal.md) | Customer need, alternatives and a proportionate request for critique |
 | [Architecture](studies/resource-checkout/docs/architecture.md) | Exact delivery object, order binding, inventory, signer and recovery contract |
 | [Experiment plan](studies/resource-checkout/docs/experiment-plan.md) | BTC funding, task completion, economics, privacy and stop conditions |
+| [Mainnet usage](studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md) | How often accounts need Plasma, which route they use and how long a provider's QSR stays committed |
 | [Critical review](studies/resource-checkout/docs/critical-review.md) | Corrections to earlier claims and remaining objections |
 | [Ecosystem context](studies/resource-checkout/docs/ecosystem-context.md) | Relevant developments with source, release and activation kept distinct |
 | [Sources](studies/resource-checkout/evidence/sources.md) | Public primary references and exact source scope; [JSON](studies/resource-checkout/evidence/sources.json) |

@@ -1,0 +1,168 @@
+{
+  "first_day": "2026-09-25",
+  "days": 90,
+  "deadline_seconds": 600,
+  "momentums": {
+    "count": 620703,
+    "seconds_between": {
+      "min": 10,
+      "median": 10,
+      "p99": 40,
+      "max": 150
+    },
+    "mean_seconds_per_week": [
+      11.3,
+      11.4,
+      11.3,
+      11.1,
+      10.9,
+      10.9,
+      10.9,
+      13.5,
+      15.1,
+      15.1,
+      15.1,
+      15.1,
+      15.1
+    ],
+    "hours_for_3600": {
+      "min": 10.7,
+      "median": 11.3,
+      "p99": 16.2,
+      "max": 16.6
+    },
+    "minutes_for_30": {
+      "min": 5.0,
+      "median": 5.7,
+      "p99": 9.0,
+      "max": 14.3
+    }
+  },
+  "accounts": {
+    "signed_a_block": 636,
+    "first_block_in_window": 36,
+    "used_proof_of_work": 245,
+    "used_proof_of_work_more_than_five_times": 16
+  },
+  "sends": {
+    "blocks": 17410,
+    "accounts": 529,
+    "proof_of_work_blocks": 288,
+    "proof_of_work_accounts": 190,
+    "share_of_ten_busiest_accounts": 0.59
+  },
+  "receives": {
+    "blocks": 2957,
+    "accounts": 592,
+    "proof_of_work_blocks": 312,
+    "proof_of_work_accounts": 229
+  },
+  "znn_receives_from_contracts": {
+    "blocks": 1884,
+    "accounts": 417,
+    "proof_of_work_blocks": 185,
+    "proof_of_work_accounts": 151
+  },
+  "any_znn_receive_with_proof_of_work_or_late": {
+    "receives": 471,
+    "accounts": 272
+  },
+  "znn_sends_between_accounts": {
+    "sends": 124,
+    "recipients": 47,
+    "outcomes": {
+      "fused_after_deadline": {
+        "sends": 26,
+        "recipients": 9
+      },
+      "fused_within_deadline": {
+        "sends": 65,
+        "recipients": 20
+      },
+      "not_received": {
+        "sends": 7,
+        "recipients": 6
+      },
+      "proof_of_work_after_deadline": {
+        "sends": 8,
+        "recipients": 6
+      },
+      "proof_of_work_within_deadline": {
+        "sends": 18,
+        "recipients": 12
+      }
+    },
+    "all_but_fused_within_deadline": {
+      "sends": 59,
+      "recipients": 31
+    }
+  },
+  "periods": [
+    {
+      "days": 30,
+      "accounts": 501,
+      "accounts_with_proof_of_work": 185,
+      "znn_sends_between_accounts": 63,
+      "recipients": 22,
+      "all_but_fused_within_deadline": {
+        "sends": 30,
+        "recipients": 9
+      },
+      "any_znn_receive_with_proof_of_work_or_late": {
+        "receives": 279,
+        "accounts": 210
+      }
+    },
+    {
+      "days": 30,
+      "accounts": 297,
+      "accounts_with_proof_of_work": 57,
+      "znn_sends_between_accounts": 52,
+      "recipients": 27,
+      "all_but_fused_within_deadline": {
+        "sends": 25,
+        "recipients": 20
+      },
+      "any_znn_receive_with_proof_of_work_or_late": {
+        "receives": 128,
+        "accounts": 74
+      }
+    },
+    {
+      "days": 30,
+      "accounts": 169,
+      "accounts_with_proof_of_work": 17,
+      "znn_sends_between_accounts": 9,
+      "recipients": 5,
+      "all_but_fused_within_deadline": {
+        "sends": 4,
+        "recipients": 4
+      },
+      "any_znn_receive_with_proof_of_work_or_late": {
+        "receives": 64,
+        "accounts": 37
+      }
+    }
+  ],
+  "fusions": {
+    "fuses": 28,
+    "for_another_account": 25,
+    "providers": 7,
+    "beneficiaries": 24,
+    "share_of_busiest_provider": 0.6,
+    "seconds_from_fuse_to_result": {
+      "min": 10,
+      "median": 20,
+      "p99": 60,
+      "max": 60
+    },
+    "cancellations": 54
+  },
+  "complete_cycles": {
+    "cycles": 19,
+    "owners": 4,
+    "cycles_of_busiest_owner": 15,
+    "hours_from_debit_to_spendable_min": 18,
+    "minutes_from_cancellation_to_spendable_min": 1
+  }
+}

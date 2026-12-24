@@ -2,6 +2,8 @@
 
 Independent research by **edgepillar**. Lightning settles the BTC invoice. The service is one provider-owned QSR fusion that supplies Plasma capacity for the buyer's wallet to publish the already-intended receive. The buyer signs with their own wallet. The proposed benefit is avoiding a separate QSR acquisition when the buyer's existing routes cannot complete that receive within its deadline. The operator controls delivery, cancellation and compensation. The 12-QSR, 500-sat card fixes terms for discovery interviews.
 
+A [count of all mainnet blocks over 90 days](draft-0.5-mainnet-usage.md) shows how rare the receive task is: 47 accounts were sent ZNN by another account, only five in the last 30 days. In our judgement this speaks for stopping the paid receive card, unless the interviews show a need that the chain does not.
+
 Start with the [fixed 12-QSR, 500-sat offer](draft-0.5-discovery-offer.md), [interview protocol](draft-0.5-discovery-interview-guide.md) and [evidence and measurement plan](draft-0.5-discovery-appendix.md). The [architecture](../docs/architecture.md), [experiment plan](../docs/experiment-plan.md) and [source register](../evidence/sources.md) provide the preceding study baseline. The experiment tests one use case within Spiral's broader Bitcoin adoption question. It compares the same intended receive and deadline with free sponsorship, existing native resources and device proof of work available. Track Lightning settlement, verified fusion, confirmed wallet credit and voluntary funding reports separately. [Spiral's pinned report](https://github.com/spiralxyz/bitcoin-payments/blob/5320295278e7ce3b5e1cb2d196def7a0fde3d729/README.md)
 
 ## Checkout boundaries
