@@ -52,7 +52,13 @@ function replay(t, name) {
     return payout.observations.map((observation) => {
       current = observation;
       now = observation.at;
-      return reader.observePayout({ ...approval, invoiceExpiresAt, closedChannels }).status;
+      const { status, receiptId } = reader.observePayout({ ...approval, invoiceExpiresAt, closedChannels });
+      if (status === 'payout-partly-paid') {
+        // The customer's own node said what arrived, so the operator can record it.
+        const { collectedMsat } = payout.customer;
+        journal.recordPartialPayout(orderId, { payoutId: approval.payoutId, receiptId, collectedMsat, decisionId: 'fixture-decision' });
+      }
+      return status;
     });
   });
   assert.deepEqual(refunded, payouts.map((payout) => payout.observations.map(({ outcome }) => outcome)), 'A refund differs from the live run');
@@ -60,9 +66,11 @@ function replay(t, name) {
   // The one invoice that somebody paid again after the journal had recorded it.
   if (name === 'exact') {
     const { invoice } = cases.exact.paidAgain.check;
-    assert.deepEqual(createLndFixtureObserver({
-      journal, readFixtureLookup: () => ({ network, issuer: receiver, invoice }),
-    }).findLaterPayment(orderId), { status: 'collected-later', orderId, extraMsat: 500_000 });
+    const observer = createLndFixtureObserver({ journal, readFixtureLookup: () => ({ network, issuer: receiver, invoice }) });
+    assert.deepEqual(observer.findLaterPayment(orderId), { status: 'collected-later', orderId, extraMsat: 500_000 });
+    assert.equal(observer.recordLaterPayment(orderId).status, 'recorded-later');
+    assert.equal(observer.findLaterPayment(orderId).status, 'nothing-later');
+    owed.push(readReconciliation(path).paymentLiabilities.amountMsat);
   }
   return {
     refunded, owed,
@@ -77,6 +85,8 @@ const unpaid = (invoiceState) => ({ status: 'not-settled', invoiceState });
 
 // What became of each approved refund, and what the customer was owed before each approval and at the end.
 const settled = {
+  // The second payment of this invoice is owed back once it is recorded.
+  exact: { refunded: [], owed: ['0', '500000'] },
   'above-double': {
     refunded: [['payout-unknown', 'payout-failed-waiting', 'payout-failed'], ['payout-in-flight', 'payout-confirmed']],
     owed: ['1500000', '1500000', '0'],
@@ -84,7 +94,7 @@ const settled = {
   'part-lost': {
     refunded: [['payout-in-flight', 'payout-failed-waiting', 'payout-failed-channel-closed']], owed: ['300000', '300000'],
   },
-  'after-quote-expiry': { refunded: [['payout-in-flight', 'payout-partly-paid']], owed: ['500000', '500000'] },
+  'after-quote-expiry': { refunded: [['payout-in-flight', 'payout-partly-paid']], owed: ['500000', '200000'] },
   'part-lost-price-kept': { refunded: [['payout-confirmed']], owed: ['500000', '0'] },
   'claimed-on-chain': { refunded: [], owed: ['500000'] },
 };

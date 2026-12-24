@@ -70,6 +70,8 @@ if (!isMainThread) {
     const writer = new DatabaseSync(path);
     writer.exec(`PRAGMA busy_timeout = 5000; DROP TABLE settlement_approvals; DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
+      DROP TABLE partial_payouts;
+      DROP TABLE later_payments;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
       ALTER TABLE receive_frontiers DROP COLUMN planned_price;
@@ -88,7 +90,7 @@ if (!isMainThread) {
     writer.exec('COMMIT;');
     writer.close();
     assert.deepEqual(await opened, Array(replicas).fill({ value: 'open' }));
-    assert.equal(readReconciliation(path).schemaVersion, 27);
+    assert.equal(readReconciliation(path).schemaVersion, 29);
     const race = (request) => {
       turn += 1;
       const replies = answers();

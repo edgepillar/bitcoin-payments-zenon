@@ -121,7 +121,7 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       if (state !== 'failed') failedSince.delete(payoutId);
       if (state === 'in-flight') {
         // Money on its way for anything but the open approval would be paid beside it.
-        return result(journal.readCompensation(orderId)?.payoutId === payoutId ? 'payout-in-flight' : 'payout-conflict');
+        return result(journal.readPayout(orderId, payoutId) === null ? 'payout-conflict' : 'payout-in-flight');
       }
       if (state === 'failed') {
         if (!failedSince.has(payoutId)) failedSince.set(payoutId, askedAt);
@@ -147,8 +147,11 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         }
         const collected = collectedMsat(payment);
         if (!Number.isSafeInteger(collected)) return result('invalid-observation');
-        if (collected < observation.amountMsat) return result('payout-partly-paid');
         observation.receiptId = lndFixturePaymentId(preimage);
+        // Ask the customer what arrived. Then recordPartialPayout() keeps the rest owed.
+        if (collected < observation.amountMsat) {
+          return { ...result('payout-partly-paid'), collectedMsat: collected, receiptId: observation.receiptId };
+        }
       }
       let recorded;
       try {

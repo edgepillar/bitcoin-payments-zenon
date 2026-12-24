@@ -199,6 +199,22 @@ test('a payment that LND collects after the settlement is reported', (t) => {
   assert.deepEqual(look(), { status: 'nothing-later', orderId });
   const twice = { amt_paid_msat: '10000', htlcs: [htlc('SETTLED', '5000'), htlc('SETTLED', '5000', '13')] };
   assert.deepEqual(look(twice), { status: 'collected-later', orderId, extraMsat: 5_000 });
+  // Once it is recorded as owed, only what comes after it is new.
+  const later = (fields) => observer(journal, '11', fields);
+  assert.deepEqual(later(twice).recordLaterPayment(orderId), { status: 'recorded-later', orderId, extraMsat: 5_000 });
+  assert.equal(look(twice).status, 'nothing-later');
+  const claim = {
+    orderId, paymentId, amountMsat: 5_000, network: fixtureProfile.network, provider: fixtureProfile.receiver, reason: 'paid-again',
+    approvalId: 'fixture-lnd-approval', payoutId: 'fixture-lnd-payout', destination: 'fixture-lnd-destination',
+  };
+  assert.equal(journal.beginCompensation(claim).executionAuthorized, true);
+  const thrice = { amt_paid_msat: '11000', htlcs: [...twice.htlcs, htlc('SETTLED', '1000', '14')] };
+  for (const step of ['findLaterPayment', 'recordLaterPayment']) assert.equal(later(thrice)[step](orderId).extraMsat, 1_000);
+  assert.equal(later(thrice).recordLaterPayment(orderId).status, 'waits-for-refund');
+  journal.observeCompensation(orderId, { ...claim, state: 'confirmed', receiptId: 'fixture-lnd-receipt' });
+  assert.equal(later(thrice).recordLaterPayment(orderId).status, 'recorded-later');
+  assert.deepEqual(journal.readLaterPayments(orderId).map(({ amountMsat }) => amountMsat), [5_000, 1_000]);
+  assert.equal(look(twice).status, 'invalid-observation');
   // The journal keeps the first payment, and an observation still reports only that one.
   assert.equal(observer(journal, '11', twice).observeOrder(orderId).status, 'job-recorded');
   assert.equal(journal.readOrder(orderId).paidMsat, 5_000);
@@ -207,7 +223,7 @@ test('a payment that LND collects after the settlement is reported', (t) => {
   }
   assert.equal(createLndFixtureObserver({ journal, readFixtureLookup: () => null }).findLaterPayment(orderId).status, 'unobserved');
   // Every reader has to answer for this invoice of this provider.
-  const answer = { paymentId, ...fixtureProfile, invoiceMsat: 5_000, state: 'settled', paidMsat: 10_000 };
+  const answer = { paymentId, ...fixtureProfile, invoiceMsat: 5_000, state: 'settled', paidMsat: 12_000 };
   const read = (readFixtureInvoice) => createSyntheticLightningObserver({ journal, readFixtureInvoice }).findLaterPayment(orderId).status;
   assert.equal(read(() => answer), 'collected-later');
   for (const wrong of [{ paymentId: 'fixture-other' }, { network: 'fixture-other' }, { receiver: 'fixture-other' }, { invoiceMsat: 1 }]) {

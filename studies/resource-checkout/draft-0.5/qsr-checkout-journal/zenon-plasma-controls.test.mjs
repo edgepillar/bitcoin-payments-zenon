@@ -119,7 +119,7 @@ test('a persisted provider price ceiling blocks quote and fresh Fuse but permits
     }, view);
     const report = readReconciliation(f.path);
     assert.deepEqual([report.providerAccount.status, report.inventory.committedUnits], ['idle', committedUnits]);
-    assert.equal(report.schemaVersion, 27);
+    assert.equal(report.schemaVersion, 29);
   }
 });
 
@@ -445,7 +445,7 @@ test('buyer coverage, receive deadlines, reuse rejection and agreements reconcil
   }
 });
 
-test('v13 provider database upgrades to v27 and retains its original guarded settlement', (t) => {
+test('v13 provider database upgrades to v29 and retains its original guarded settlement', (t) => {
   let view = pricedAnchor(10, 1_100, 'fixture-frontier', 5);
   const f = database(t, 'upgrade', providerPolicy, {
     readFixtureAnchor: () => view, readFixtureAccountFrontier: () => view, readFixtureProviderPlasma: () => view,
@@ -464,6 +464,8 @@ test('v13 provider database upgrades to v27 and retains its original guarded set
       DROP TABLE settlement_approvals;
       DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
+      DROP TABLE partial_payouts;
+      DROP TABLE later_payments;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
       ALTER TABLE receive_frontiers DROP COLUMN planned_price;
@@ -474,7 +476,7 @@ test('v13 provider database upgrades to v27 and retains its original guarded set
   }
   assert.equal(readReconciliation(f.path).schemaVersion, 13);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 27);
+  assert.equal(readReconciliation(f.path).schemaVersion, 29);
   view = pricedAnchor(11, 1_100, 'fixture-frontier', 5);
   const work = f.journal.beginFulfillment(order.orderId, 'fixture-prior-fuse', { accountFrontier: view, plasmaPrice: view.nextFusionPrice, requiresPreparedPayload: true });
   assert.equal(work.executionAuthorized, true);

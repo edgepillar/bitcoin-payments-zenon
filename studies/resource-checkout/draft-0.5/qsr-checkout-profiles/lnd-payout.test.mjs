@@ -46,19 +46,20 @@ function claim(t, name) {
     journal,
     time(value) { now = value; },
     restart() { reader = createReader(); },
-    approve(number, preimage) {
+    approve(number, preimage, fields = {}) {
       const approval = {
         orderId, paymentId, network, provider: receiver, amountMsat, reason: 'overpaid',
         approvalId: `fixture-payout-approval-${number}`, destination: `fixture-payout-destination-${number}`,
-        payoutId: lndFixturePaymentId(sha256(preimage)),
+        payoutId: lndFixturePaymentId(sha256(preimage)), ...fields,
       };
       assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
       return { ...approval, invoiceExpiresAt, closedChannels: ['old:0'] };
     },
-    observe(approval, other, channels = { closed: ['old:0'] }) {
+    read(approval, other, channels = { closed: ['old:0'] }) {
       lookup = typeof channels === 'function' ? channels : withChannels(other, channels);
-      return reader.observePayout(approval).status;
+      return reader.observePayout(approval);
     },
+    observe(...answers) { return this.read(...answers).status; },
     /** Let the reader see the failure once, long enough before its invoice closes. */
     failFirst(approval, preimage) {
       now = invoiceExpiresAt;
@@ -152,7 +153,29 @@ test('a refund that lost a part is not confirmed', (t) => {
   // The routing fees did not reach the customer.
   assert.equal(parts(part('SUCCEEDED', 11_995), part('FAILED', 5)), 'payout-partly-paid');
   assert.deepEqual([f.owed(), f.paid(), f.journal.readCompensation(orderId).payoutReceiptId], ['12000', '0', null]);
-  assert.equal(parts(part('FAILED', 5_000), part('SUCCEEDED', 7_000), part('SUCCEEDED', 5_000)), 'payout-confirmed');
+  // The customer confirms what arrived. The rest is refunded with a new approval.
+  const { collectedMsat, receiptId } = f.read(approval, answer(preimage, 'SUCCEEDED', { htlcs: [part('SUCCEEDED', 7_000)] }));
+  assert.equal(collectedMsat, 7_000);
+  f.journal.recordPartialPayout(orderId, { payoutId: approval.payoutId, receiptId, collectedMsat, decisionId: 'fixture-payout-decision' });
+  assert.deepEqual([f.owed(), f.paid()], ['5000', '7000']);
+  const second = 'fc'.repeat(32);
+  const rest = f.approve(2, second, { amountMsat: 5_000 });
+  const paid = { value_msat: '5000', htlcs: [part('FAILED', 5_000), part('SUCCEEDED', 2_000), part('SUCCEEDED', 3_000)] };
+  assert.equal(f.observe(rest, answer(second, 'SUCCEEDED', paid)), 'payout-confirmed');
+  assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
+});
+
+test('a refund of a later payment goes through the same reader', (t) => {
+  const f = claim(t, 'again');
+  const [first, second] = ['fb'.repeat(32), 'fc'.repeat(32)];
+  const own = f.approve(1, first);
+  f.journal.recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat: 2 * amountMsat });
+  const again = f.approve(2, second, { reason: 'paid-again' });
+  assert.equal(f.observe(again, answer(second, 'IN_FLIGHT')), 'payout-in-flight');
+  assert.equal(f.observe(again, answer(second, 'SUCCEEDED')), 'payout-confirmed');
+  assert.deepEqual([f.owed(), f.paid()], ['12000', '12000']);
+  assert.equal(f.observe(own, answer(first, 'SUCCEEDED')), 'payout-confirmed');
+  assert.deepEqual([f.owed(), f.paid()], ['0', '24000']);
 });
 
 test('a failed refund opens the claim only when its invoice can no longer be paid', (t) => {

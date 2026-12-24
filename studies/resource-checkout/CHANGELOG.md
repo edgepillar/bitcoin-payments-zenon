@@ -1,5 +1,12 @@
 # Changelog
 
+## Draft 0.5.1 claims that could not be closed
+
+- Record money that a paid invoice collects later as owed beside the order, and refund it through the same approvals. It used to be reported again and again without a place in the journal.
+- Record a refund that arrived only in part. The rest stays owed and can be approved once more. Such a claim used to stay open for good.
+- Let a provider keep an excess that is too small to pay out. The report shows what was kept. By default every excess is owed, as before.
+- Journals upgrade to v28 and v29. Older claims, refunds and failures are kept.
+
 ## Draft 0.5.1 agent card on mainnet
 
 - Count how many blocks on mainnet would have fitted the agent card. In 90 days it was 70 pairs with proof of work among all accounts, worth about 45 USD, or 255 with late receives, worth about 163 USD. In our judgement this speaks for stopping that card too, unless the interviews show a need that the chain does not.

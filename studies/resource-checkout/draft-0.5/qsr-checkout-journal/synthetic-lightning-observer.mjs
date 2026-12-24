@@ -37,6 +37,22 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
       ? { invoice } : { status: 'invalid-observation', orderId };
   }
 
+  function laterPayment(orderId, record) {
+    const order = journal.readOrder(orderId);
+    if (!order) return { status: 'unknown-order', orderId };
+    if (order.settledAt === null) return { status: 'not-settled', orderId };
+    const { invoice, ...reason } = readInvoice(order);
+    if (!invoice) return reason;
+    // Only a settled invoice reports an amount, so anything else gives NaN here.
+    const extraMsat = invoice.paidMsat - journal.recordedMsat(orderId);
+    if (!Number.isSafeInteger(extraMsat) || extraMsat < 0) return { status: 'invalid-observation', orderId };
+    if (extraMsat === 0) return { status: 'nothing-later', orderId };
+    if (!record) return { status: 'collected-later', orderId, extraMsat };
+    const { paymentId, network, receiver, paidMsat } = invoice;
+    const { waitingMsat } = journal.recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat: paidMsat });
+    return waitingMsat > 0 ? { status: 'waits-for-refund', orderId, extraMsat } : { status: 'recorded-later', orderId, extraMsat };
+  }
+
   return Object.freeze({
     observeOrder(orderId, { timeApprovalId } = {}) {
       const order = journal.readOrder(orderId);
@@ -80,19 +96,14 @@ export function createSyntheticLightningObserver({ journal, readFixtureInvoice, 
     },
 
     /**
-     * Compares a recorded settlement with what the invoice has collected by now. A paid invoice can be paid once more.
-     * The journal has no claim for that money, so this only reports it.
+     * Compares what the journal has recorded for a paid invoice with what it has collected by now, because a paid invoice
+     * can be paid once more. Only reports the difference. recordLaterPayment() also records it as owed.
      */
     findLaterPayment(orderId) {
-      const order = journal.readOrder(orderId);
-      if (!order) return { status: 'unknown-order', orderId };
-      if (order.settledAt === null) return { status: 'not-settled', orderId };
-      const { invoice, ...reason } = readInvoice(order);
-      if (!invoice) return reason;
-      // Only a settled invoice reports an amount, so anything else gives NaN here.
-      const extraMsat = invoice.paidMsat - (order.paidMsat ?? order.amountMsat);
-      if (!Number.isSafeInteger(extraMsat) || extraMsat < 0) return { status: 'invalid-observation', orderId };
-      return extraMsat === 0 ? { status: 'nothing-later', orderId } : { status: 'collected-later', orderId, extraMsat };
+      return laterPayment(orderId, false);
+    },
+    recordLaterPayment(orderId) {
+      return laterPayment(orderId, true);
     },
   });
 }

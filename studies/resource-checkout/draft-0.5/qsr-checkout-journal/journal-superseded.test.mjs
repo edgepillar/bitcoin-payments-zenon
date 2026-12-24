@@ -54,6 +54,8 @@ function fixture(t, name, terms) {
         legacy.exec(`DROP TABLE settlement_approvals; DROP TABLE canceled_invoices; DROP TABLE failed_payouts;
           ${['fuse', 'cancel', 'receive'].map((step) => `ALTER TABLE ${step}_frontiers DROP COLUMN planned_price;`).join(' ')}`);
       }
+      legacy.exec('DROP TABLE partial_payouts; DROP TABLE later_payments;');
+      if (previousVersion >= 24) legacy.exec('ALTER TABLE failed_payouts DROP COLUMN later_payment;');
       // Before v26 the first sight of a return freed its lot.
       legacy.exec(`UPDATE orders SET inventory = 'recovered' WHERE id IN (SELECT order_id FROM returns);
         PRAGMA user_version = ${previousVersion};`);
@@ -195,7 +197,7 @@ test('a Fuse whose account height holds another deep block frees its lot and the
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeFusePublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(15, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 27);
+  assert.equal(readReconciliation(f.path).schemaVersion, 29);
 
   f.chain.height = block.momentumHeight + depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /missed delivery deadline/);
@@ -251,7 +253,7 @@ test('a superseded cancellation starts again under a new identity and recovers t
   const block = f.extend('fixture-foreign-block');
   assert.equal(f.journal.authorizeCancelPublication(orderId, signed, f.view()).publicationAuthorized, false);
   f.reopen(14, orderId);
-  assert.equal(readReconciliation(f.path).schemaVersion, 26);
+  assert.equal(readReconciliation(f.path).schemaVersion, 28);
   f.chain.height += depth;
   assert.throws(() => f.supersede(order, 'Fuse', f.see(block)), /no open operation/);
   assert.equal(f.supersede(order, 'CancelFuse', f.see(block)).operationId, first);
@@ -754,7 +756,7 @@ test('a return frees the account at first sight and its lot once no rollback can
   f.anchorMissing = false;
   assert.deepEqual([report().schemaVersion, report().inventory.committedUnits], [25, lot]);
   f.reopen();
-  assert.deepEqual([report().schemaVersion, report().order.stage, report().inventory.committedUnits], [27, 'returned', 2 * lot]);
+  assert.deepEqual([report().schemaVersion, report().order.stage, report().inventory.committedUnits], [29, 'returned', 2 * lot]);
   // The lot needs no more Plasma for its recovery, so the next Fuse may use what is left.
   f.plasma = 52_500;
   assert.equal(f.begin(next), 'unresolved');
@@ -771,7 +773,7 @@ test('a return frees the account at first sight and its lot once no rollback can
   assert.equal(f.reclaim(order, moved, signed), 'recovered');
   assert.throws(() => f.reclaim(order, { ...moved, momentumHeight: moved.momentumHeight + 1 }, signed), /conflicts with the stored/);
   f.reopen(25, order.orderId);
-  assert.deepEqual([report().schemaVersion, report().inventory.committedUnits], [27, lot]);
+  assert.deepEqual([report().schemaVersion, report().inventory.committedUnits], [29, lot]);
 });
 
 for (const [name, extra] of [['reopened', {}], ['reopened-paired', { observationReaders: observerIds }]]) {

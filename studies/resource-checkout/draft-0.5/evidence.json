@@ -94,11 +94,11 @@
         "input": "fixtures/lnd-regtest.json"
       },
       "lnd_payout": {
-        "cases": 8,
+        "cases": 9,
         "file": "qsr-checkout-profiles/lnd-payout.test.mjs"
       },
       "lnd_checkout_core": {
-        "cases": 15,
+        "cases": 19,
         "file": "qsr-checkout-profiles/lnd-checkout-core.test.mjs"
       },
       "zenon_plasma_controls": {

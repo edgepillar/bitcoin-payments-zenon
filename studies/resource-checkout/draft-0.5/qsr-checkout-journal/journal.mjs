@@ -12,9 +12,10 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
-// Since v26 a recorded return keeps its lot committed until it is final.
-const schemaVersion = 26;
-const providerPlasmaSchemaVersion = 27;
+// Since v26 a recorded return keeps its lot committed until it is final. Since v28 a refund can be paid in part, and money
+// that arrives after the settlement has a claim of its own.
+const schemaVersion = 28;
+const providerPlasmaSchemaVersion = 29;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
@@ -150,13 +151,45 @@ const canceledInvoiceSchema = `
   CREATE TABLE canceled_invoices (order_id TEXT PRIMARY KEY REFERENCES orders (id)) STRICT;
 `;
 
+const laterPaymentColumn = 'later_payment INTEGER NOT NULL DEFAULT 0 CHECK (later_payment IN (0, 1))';
 const failedPayoutSchema = `
   CREATE TABLE failed_payouts (
     payout_id TEXT PRIMARY KEY,
     order_id TEXT NOT NULL REFERENCES orders (id),
     approval_id TEXT NOT NULL UNIQUE,
     destination TEXT NOT NULL,
-    amount_msat INTEGER NOT NULL CHECK (amount_msat > 0)
+    amount_msat INTEGER NOT NULL CHECK (amount_msat > 0),
+    ${laterPaymentColumn}
+  ) STRICT;
+`;
+
+// What a customer collected of a refund that lost a part. The rest stays owed.
+const partialPayoutSchema = `
+  CREATE TABLE partial_payouts (
+    payout_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders (id),
+    approval_id TEXT NOT NULL UNIQUE,
+    destination TEXT NOT NULL,
+    receipt_id TEXT NOT NULL UNIQUE,
+    decision_id TEXT NOT NULL UNIQUE,
+    amount_msat INTEGER NOT NULL,
+    collected_msat INTEGER NOT NULL CHECK (collected_msat > 0 AND collected_msat < amount_msat),
+    ${laterPaymentColumn}
+  ) STRICT;
+`;
+
+// Money that a settled invoice collected afterwards. Only the last claim of an order can be without a receipt.
+const laterPaymentSchema = `
+  CREATE TABLE later_payments (
+    order_id TEXT NOT NULL REFERENCES settlements (order_id),
+    number INTEGER NOT NULL CHECK (number > 0),
+    amount_msat INTEGER NOT NULL CHECK (amount_msat > 0),
+    approval_id TEXT UNIQUE,
+    payout_id TEXT UNIQUE,
+    destination TEXT,
+    receipt_id TEXT UNIQUE CHECK (receipt_id IS NULL OR (payout_id IS NOT NULL AND receipt_id <> payout_id)),
+    PRIMARY KEY (order_id, number),
+    CHECK ((approval_id IS NULL) = (payout_id IS NULL) AND (approval_id IS NULL) = (destination IS NULL))
   ) STRICT;
 `;
 
@@ -250,6 +283,8 @@ const schema = `
   ${settlementApprovalSchema}
   ${canceledInvoiceSchema}
   ${failedPayoutSchema}
+  ${partialPayoutSchema}
+  ${laterPaymentSchema}
 `;
 
 const orderColumns = `
@@ -282,8 +317,11 @@ const buyerReceiveOrderColumns = `
 const settlementColumns = `
   o.task_deadline_at AS taskDeadlineAt, s.paid_msat AS paidMsat, s.observed_at AS observedAt
 `;
+const returnedColumn = `
+  (SELECT sum(collected_msat) FROM partial_payouts pp WHERE pp.order_id = o.id AND pp.later_payment = 0) AS returnedMsat
+`;
 const orderView = `
-  SELECT ${orderColumns}, ${settlementColumns}, o.min_eligible_height AS minEligibleHeight, ${shortfallOrderColumns},
+  SELECT ${orderColumns}, ${settlementColumns}, ${returnedColumn}, o.min_eligible_height AS minEligibleHeight, ${shortfallOrderColumns},
     tp.evidence AS taskPriceEvidence, ${buyerReceiveOrderColumns}
   ${orderTables} ${shortfallOrderTable} ${taskPriceOrderTable} ${buyerReceiveOrderTable} WHERE o.id = ?
 `;
@@ -291,7 +329,7 @@ const orderView = `
 function orderRecord(row) {
   const {
     minEligibleHeight, shortfallHeight, taskPriceEvidence, buyerIncomingId, buyerStartHeight, buyerDeadlineHeight,
-    paidMsat, observedAt, taskDeadlineAt, ...record
+    paidMsat, observedAt, taskDeadlineAt, returnedMsat, ...record
   } = row;
   const evidence = taskPriceEvidence == null ? null : JSON.parse(taskPriceEvidence);
   const price = normalizeFixtureTaskPrice(evidence);
@@ -302,6 +340,7 @@ function orderRecord(row) {
   return {
     ...record,
     ...(paidMsat == null ? {} : { paidMsat }),
+    ...(returnedMsat == null ? {} : { returnedMsat }),
     ...(taskDeadlineAt == null ? {} : { taskDeadlineAt }),
     ...(observedAt == null ? {} : {
       observedAt, deliveryDeadlineAt: Math.min(observedAt + deliveryWindowMs, taskDeadlineAt ?? Infinity),
@@ -320,10 +359,11 @@ function readBuyerReceiveReceipt(db, orderId) {
   return row?.receipt == null ? null : JSON.parse(row.receipt);
 }
 
-// A claim owes the full payment. An overpaid order that was still delivered owes only the excess.
-function owedMsat({ liability, job, paidMsat, amountMsat }) {
+// A claim owes the full payment. An overpaid order that was still delivered owes only the excess. What the customer already
+// collected of an earlier refund is no longer owed.
+function owedMsat({ liability, job, paidMsat, amountMsat, returnedMsat }) {
   const paid = paidMsat ?? amountMsat;
-  return liability === 'overpaid' && job !== null ? paid - amountMsat : paid;
+  return (liability === 'overpaid' && job !== null ? paid - amountMsat : paid) - (returnedMsat ?? 0);
 }
 
 // The lot stays committed through the quoted height, whether or not a claim on the order is still open.
@@ -342,8 +382,26 @@ function readSupersededOperations(db, orderId) {
 
 function readFailedPayouts(db, orderId) {
   return db.prepare(`
-    SELECT approval_id AS approvalId, payout_id AS payoutId, destination, amount_msat AS amountMsat
-    FROM failed_payouts WHERE order_id = ? ORDER BY rowid
+    SELECT * FROM failed_payouts WHERE order_id = ? ORDER BY rowid
+  `).all(orderId).map((row) => ({
+    approvalId: row.approval_id, payoutId: row.payout_id, destination: row.destination, amountMsat: row.amount_msat,
+    ...(row.later_payment ? { laterPayment: true } : {}),
+  }));
+}
+
+function readPartialPayouts(db, orderId) {
+  return db.prepare(`
+    SELECT approval_id AS approvalId, payout_id AS payoutId, destination, receipt_id AS payoutReceiptId, decision_id AS decisionId,
+      amount_msat AS amountMsat, collected_msat AS collectedMsat, later_payment AS laterPayment
+    FROM partial_payouts WHERE order_id = ? ORDER BY rowid
+  `).all(orderId).map(({ laterPayment, ...row }) => ({ ...row, ...(laterPayment ? { laterPayment: true } : {}) }));
+}
+
+function readLaterPayments(db, orderId) {
+  return db.prepare(`
+    SELECT number, amount_msat AS amountMsat, approval_id AS approvalId, payout_id AS payoutId, destination,
+      receipt_id AS payoutReceiptId
+    FROM later_payments WHERE order_id = ? ORDER BY number
   `).all(orderId).map((row) => ({ ...row }));
 }
 
@@ -397,6 +455,7 @@ function validatePolicy(policy) {
     priceMsat: integer(policy.priceMsat, 'priceMsat'),
     quoteLifetimeMs: integer(policy.quoteLifetimeMs, 'quoteLifetimeMs'),
     minDeliveryMs: policy.minDeliveryMs == null ? 0 : integer(policy.minDeliveryMs, 'minDeliveryMs', 0),
+    minRefundMsat: policy.minRefundMsat == null ? 0 : integer(policy.minRefundMsat, 'minRefundMsat', 0),
     maxUnpaidQuotes: integer(policy.maxUnpaidQuotes, 'maxUnpaidQuotes'),
     maxReservedUnits: integer(policy.maxReservedUnits, 'maxReservedUnits'),
     maxFusionPrice: policy.maxFusionPrice == null ? null : integer(policy.maxFusionPrice, 'maxFusionPrice', 1_000),
@@ -425,6 +484,7 @@ function validatePolicy(policy) {
     (!result.compensateDeliveryShortfall || (result.requireFuseFrontier && result.requireCancelFrontier &&
       result.requireReturnReceive)), 'Shortfall compensation requires guarded Fuse, CancelFuse and receive');
   requireCondition(result.minDeliveryMs <= deliveryWindowMs, 'minDeliveryMs must fit the delivery window');
+  requireCondition(result.minRefundMsat <= result.priceMsat, 'minRefundMsat must not exceed the price');
   requireCondition(
     result.allocationUnits <= result.maxReservedUnits &&
     result.maxReservedUnits <= result.inventoryUnits,
@@ -551,6 +611,8 @@ function upgradeJournal(db, readFixtureAnchor) {
     `);
   }
   if (version < 22) db.exec(failedPayoutSchema);
+  else if (version < 28) db.exec(`ALTER TABLE failed_payouts ADD COLUMN ${laterPaymentColumn};`);
+  if (version < 28) db.exec(`${partialPayoutSchema} ${laterPaymentSchema}`);
   if (version < 24) {
     // Older versions than these create the tables above, with the column.
     const existing = publications.filter((_, index) => version >= 6 + index).map(({ frontier }) => frontier);
@@ -1067,6 +1129,10 @@ class Journal {
       UNION ALL
       SELECT 1 FROM failed_payouts WHERE approval_id = :id OR payout_id = :id
       UNION ALL
+      SELECT 1 FROM partial_payouts WHERE approval_id = :id OR payout_id = :id OR receipt_id = :id OR decision_id = :id
+      UNION ALL
+      SELECT 1 FROM later_payments WHERE approval_id = :id OR payout_id = :id OR receipt_id = :id
+      UNION ALL
       SELECT 1 FROM settlement_approvals WHERE approval_id = :id
       LIMIT 1
     `).get({ ':id': id }));
@@ -1080,6 +1146,90 @@ class Journal {
     return Boolean(facts) && facts.height - facts.block.momentumHeight >= finalDepth;
   }
 
+  /** Money that the invoice of a settled order collected afterwards, one entry per claim. */
+  readLaterPayments(orderId) {
+    return readLaterPayments(this.#db, fixtureId(orderId, 'orderId'));
+  }
+
+  /** What the invoice of a settled order has collected as far as the journal knows. */
+  recordedMsat(orderId) {
+    const order = this.#order(orderId);
+    const returned = readPartialPayouts(this.#db, orderId).filter(({ laterPayment }) => laterPayment);
+    return (order.paidMsat ?? order.amountMsat) + this.readLaterPayments(orderId).reduce((sum, claim) => sum + claim.amountMsat, 0) +
+      returned.reduce((sum, { collectedMsat }) => sum + collectedMsat, 0);
+  }
+
+  /**
+   * Record that a settled invoice has collected more by now. The extra money is owed back in full, beside anything else
+   * that the order owes. Its refund is approved with the reason `paid-again`. While such a refund has no known outcome its
+   * amount is fixed, so further money is returned as waitingMsat. Record it again afterwards.
+   */
+  recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat }) {
+    requireCondition(network === fixtureProfile.network && receiver === fixtureProfile.receiver, 'settlement outside the fixture domain');
+    integer(collectedMsat, 'collectedMsat');
+    return this.#write(() => {
+      const order = this.#order(orderId);
+      requireCondition(order.settledAt !== null && order.paymentId === paymentId, 'a later payment needs the recorded settlement of its invoice');
+      const extraMsat = collectedMsat - this.recordedMsat(orderId);
+      requireCondition(extraMsat >= 0, 'an invoice cannot have collected less than was recorded');
+      const last = this.readLaterPayments(orderId).at(-1);
+      const waiting = extraMsat > 0 && last !== undefined && last.payoutId !== null && last.payoutReceiptId === null;
+      if (extraMsat > 0 && !waiting) {
+        if (last !== undefined && last.payoutReceiptId === null) {
+          this.#db.prepare('UPDATE later_payments SET amount_msat = amount_msat + ? WHERE order_id = ? AND number = ?')
+            .run(extraMsat, orderId, last.number);
+        } else {
+          this.#db.prepare('INSERT INTO later_payments (order_id, number, amount_msat) VALUES (?, ?, ?)')
+            .run(orderId, (last?.number ?? 0) + 1, extraMsat);
+        }
+      }
+      return { laterPayments: this.readLaterPayments(orderId), waitingMsat: waiting ? extraMsat : 0 };
+    });
+  }
+
+  /**
+   * The claim behind a refund: what is owed, the approved payout if there is one, and how to change it. An order has one
+   * claim of its own. Money that arrived after its settlement is a separate one.
+   */
+  #claim(order, later, payoutId) {
+    const { orderId } = order;
+    const run = (sql, ...values) => this.#db.prepare(sql).run(...values);
+    if (!later) {
+      const table = payoutTable(order);
+      return {
+        owedMsat: owedMsat(order),
+        payout: this.readCompensation(orderId),
+        approve: (approvalId, destination) => run(
+          `INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`, orderId, approvalId, payoutId, destination),
+        reopen: () => run(`DELETE FROM ${table} WHERE order_id = ?`, orderId),
+        confirm: (receiptId) => run(`UPDATE ${table} SET receipt_id = ? WHERE order_id = ?`, receiptId, orderId),
+      };
+    }
+    const claims = this.readLaterPayments(orderId);
+    const claim = claims.find((entry) => entry.payoutId === payoutId) ?? claims.find((entry) => entry.payoutReceiptId === null);
+    if (claim === undefined) return null;
+    const { number, amountMsat, ...payout } = claim;
+    const change = (columns, ...values) => run(`UPDATE later_payments SET ${columns} WHERE order_id = ? AND number = ?`, ...values, orderId, number);
+    return {
+      owedMsat: amountMsat,
+      payout: payout.payoutId === null ? null : payout,
+      approve: (approvalId, destination) => change('approval_id = ?, payout_id = ?, destination = ?', approvalId, payoutId, destination),
+      reopen: (collectedMsat = 0) => change(
+        'amount_msat = amount_msat - ?, approval_id = NULL, payout_id = NULL, destination = NULL', collectedMsat),
+      confirm: (receiptId) => change('receipt_id = ?', receiptId),
+    };
+  }
+
+  #isLaterPayout(orderId, payoutId) {
+    return this.readLaterPayments(orderId).some((claim) => claim.payoutId !== null && claim.payoutId === payoutId);
+  }
+
+  /** The approved payout with this ID, whichever claim of the order it belongs to, or null. */
+  readPayout(orderId, payoutId) {
+    const { payout } = this.#claim(this.#order(orderId), this.#isLaterPayout(orderId, payoutId), payoutId);
+    return payout?.payoutId === payoutId ? payout : null;
+  }
+
   beginCompensation({
     orderId, paymentId, amountMsat, network, provider, approvalId, destination, payoutId,
     reason, fuseId, shortfallHeight, minEligibleHeight,
@@ -1090,27 +1240,28 @@ class Journal {
     return this.#write(() => {
       const order = this.#order(orderId);
       const { liability } = order;
-      const namesClaim = liability !== null && (reason === liability || (reason === undefined && liability === 'quote-expired'));
+      const later = reason === 'paid-again';
+      const claim = this.#claim(order, later, payoutId);
+      const namesClaim = later ? claim !== null :
+        liability !== null && (reason === liability || (reason === undefined && liability === 'quote-expired'));
       // A claim can outlive its lot. The approval must name any Fuse that the order still has.
-      const namesFuse = (fuseId ?? null) === order.fuseId && (liability !== 'delivery-shortfall' ||
-        (shortfallHeight === order.shortfallHeight && minEligibleHeight === order.minEligibleHeight));
+      const namesFuse = later || ((fuseId ?? null) === order.fuseId && (liability !== 'delivery-shortfall' ||
+        (shortfallHeight === order.shortfallHeight && minEligibleHeight === order.minEligibleHeight)));
       requireCondition(namesClaim && namesFuse && order.paymentId === paymentId &&
-        owedMsat(order) === amountMsat &&
+        claim.owedMsat === amountMsat &&
         network === fixtureProfile.network && provider === fixtureProfile.receiver,
       'compensation approval does not match the original payment liability');
-      const existing = this.readCompensation(orderId);
+      const existing = claim.payout;
       if (existing) {
         requireCondition(existing.approvalId === approvalId && existing.destination === destination &&
           existing.payoutId === payoutId, 'compensation approval conflicts with the original payout');
         return { ...existing, executionAuthorized: false };
       }
-      requireCondition(liability !== 'overpaid' || order.job === null || this.#fuseIsFinal(order, fuseObservation),
+      requireCondition(later || liability !== 'overpaid' || order.job === null || this.#fuseIsFinal(order, fuseObservation),
         'an excess is payable once its Fuse can no longer be rolled back');
-      const table = payoutTable(order);
       requireCondition(approvalId !== payoutId && !this.#decisionIdentityUsed(approvalId) &&
         !this.#decisionIdentityUsed(payoutId), 'compensation identity already in use');
-      this.#db.prepare(`INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`)
-        .run(orderId, approvalId, payoutId, destination);
+      claim.approve(approvalId, destination);
       return { approvalId, payoutId, destination, payoutReceiptId: null, executionAuthorized: true };
     });
   }
@@ -1123,33 +1274,33 @@ class Journal {
     return this.#write(() => {
       const order = this.#order(orderId);
       const { state, receiptId, payoutId } = observation ?? {};
-      const table = payoutTable(order);
+      const failed = readFailedPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
+      const later = failed ? failed.laterPayment === true : this.#isLaterPayout(orderId, payoutId);
       const matches = (payout, amountMsat) => observation?.network === fixtureProfile.network &&
         observation.provider === fixtureProfile.receiver && observation.orderId === orderId &&
         observation.paymentId === order.paymentId && observation.amountMsat === amountMsat &&
         payoutId === payout.payoutId && observation.destination === payout.destination &&
         (state === 'failed' || (state === 'confirmed' && isFixtureId(receiptId) && receiptId !== payoutId));
-      const failed = readFailedPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
       if (failed) {
-        const { amountMsat, ...payout } = failed;
+        const { amountMsat, laterPayment, ...payout } = failed;
         if (state !== 'confirmed' || !matches(payout, amountMsat)) return { ...payout, payoutReceiptId: null, failed: true };
         // The payout was sent again although it had been recorded as failed. Money that was paid closes the claim.
-        if (this.readCompensation(orderId) !== null || amountMsat !== owedMsat(order)) {
+        const claim = this.#claim(order, later, payoutId);
+        if (claim === null || claim.payout !== null || amountMsat !== claim.owedMsat) {
           throw new PayoutConflictError('a failed payout was confirmed beside another approval or claim');
         }
-        this.#db.prepare(`INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`)
-          .run(orderId, payout.approvalId, payoutId, payout.destination);
+        claim.approve(payout.approvalId, payout.destination);
         this.#db.prepare('DELETE FROM failed_payouts WHERE payout_id = ?').run(payoutId);
       }
-      const intent = this.readCompensation(orderId);
+      const claim = this.#claim(order, later, payoutId);
+      const intent = claim.payout;
       requireCondition(intent !== null, 'no authorized compensation to reconcile');
-      const amountMsat = failed?.amountMsat ?? owedMsat(order);
-      if (!matches(intent, amountMsat)) return intent;
+      if (!matches(intent, claim.owedMsat)) return intent;
       if (state === 'failed') {
         if (intent.payoutReceiptId !== null) throw new PayoutConflictError('a confirmed payout cannot fail');
-        this.#db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
-        this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?)')
-          .run(payoutId, orderId, intent.approvalId, intent.destination, amountMsat);
+        claim.reopen();
+        this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?, ?)')
+          .run(payoutId, orderId, intent.approvalId, intent.destination, claim.owedMsat, Number(later));
         return { ...intent, failed: true };
       }
       if (intent.payoutReceiptId !== null) {
@@ -1157,8 +1308,40 @@ class Journal {
         return intent;
       }
       requireCondition(!this.#decisionIdentityUsed(observation.receiptId), 'compensation receipt already in use');
-      this.#db.prepare(`UPDATE ${table} SET receipt_id = ? WHERE order_id = ?`).run(observation.receiptId, orderId);
+      claim.confirm(observation.receiptId);
       return { ...intent, payoutReceiptId: observation.receiptId };
+    });
+  }
+
+  /**
+   * Record a refund of which the customer collected only a part, for example because a channel closed. The customer has to
+   * say what arrived, because a part that failed on this node can still have been collected. So an operator's decisionId is
+   * required. The rest stays owed and opens the claim for one new approval.
+   */
+  recordPartialPayout(orderId, { payoutId, receiptId, collectedMsat, decisionId }) {
+    fixtureId(payoutId, 'payoutId');
+    fixtureId(receiptId, 'receiptId');
+    fixtureId(decisionId, 'decisionId');
+    integer(collectedMsat, 'collectedMsat');
+    return this.#write(() => {
+      const order = this.#order(orderId);
+      const recorded = readPartialPayouts(this.#db, orderId).find((payout) => payout.payoutId === payoutId);
+      if (recorded) {
+        requireCondition(recorded.payoutReceiptId === receiptId && recorded.collectedMsat === collectedMsat && recorded.decisionId === decisionId,
+          'a partial payout conflicts with the original record');
+        return recorded;
+      }
+      const later = this.#isLaterPayout(orderId, payoutId);
+      const claim = this.#claim(order, later, payoutId);
+      requireCondition(claim.payout !== null && claim.payout.payoutId === payoutId && claim.payout.payoutReceiptId === null,
+        'no unresolved payout to record in part');
+      requireCondition(collectedMsat < claim.owedMsat, 'a partial payout must be below the approved amount');
+      requireCondition(new Set([payoutId, receiptId, decisionId]).size === 3 && !this.#decisionIdentityUsed(receiptId) &&
+        !this.#decisionIdentityUsed(decisionId), 'compensation identity already in use');
+      claim.reopen(collectedMsat);
+      this.#db.prepare('INSERT INTO partial_payouts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(payoutId, orderId, claim.payout.approvalId,
+        claim.payout.destination, receiptId, decisionId, claim.owedMsat, collectedMsat, Number(later));
+      return readPartialPayouts(this.#db, orderId).at(-1);
     });
   }
 
@@ -1490,7 +1673,9 @@ class Journal {
       }
       this.#db.prepare("UPDATE jobs SET status = 'delivered', eligible_height = ? WHERE order_id = ?")
         .run(eligibleHeight, orderId);
-      const claim = late || short ? 'delivery-timeout' : (order.paidMsat ?? 0) > order.amountMsat ? 'overpaid' : null;
+      const excessMsat = (order.paidMsat ?? 0) - order.amountMsat;
+      const claim = late || short ? 'delivery-timeout' :
+        excessMsat > 0 && excessMsat >= this.#policy.minRefundMsat ? 'overpaid' : null;
       if (claim && order.liability === null) this.#db.prepare('INSERT INTO liabilities VALUES (?, ?)').run(orderId, claim);
       return this.#order(orderId);
     });
@@ -1891,7 +2076,7 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     const version = db.prepare('PRAGMA user_version').get().user_version;
     requireCondition(supportedVersion(version), 'unexpected database schema version');
     const { inventoryUnits, serializeProviderAccount, requireReturnReceive, compensateDeliveryShortfall,
-      observationReaders } = readPolicy(db);
+      observationReaders, minRefundMsat } = readPolicy(db);
     const { availableUnits, reservedUnits, committedUnits } = readSnapshot(db, inventoryUnits, version >= 9);
     const inventory = { inventoryUnits, availableUnits, reservedUnits, committedUnits };
     const stages = {
@@ -1916,6 +2101,8 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     let outstandingMsat = 0n;
     let compensatedCount = 0;
     let compensatedMsat = 0n;
+    let keptCount = 0;
+    let keptMsat = 0n;
     let providerHeld = false;
     const cancelColumn = version >= 2 ? 'c.cancel_id' : 'NULL';
     const cancelTable = version >= 2 ? 'LEFT JOIN cancellations c ON c.order_id = o.id' : '';
@@ -1942,10 +2129,11 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     const buyerReceiveColumn = version >= 12 ? `, ${buyerReceiveOrderColumns}` : '';
     const buyerReceiveTable = version >= 12 ? buyerReceiveOrderTable : '';
     const settlementFields = version >= 14 ? `, ${settlementColumns}` : '';
+    const returnedField = version >= 28 ? `, ${returnedColumn}` : '';
     const canceledColumn = version >= 20 ? ', ci.order_id IS NOT NULL AS invoiceCanceled' : '';
     const canceledTable = version >= 20 ? 'LEFT JOIN canceled_invoices ci ON ci.order_id = o.id' : '';
     const rows = db.prepare(`
-      SELECT ${orderColumns}${settlementFields}, ${quotedHeight} AS minEligibleHeight, ${cancelColumn} AS cancelId
+      SELECT ${orderColumns}${settlementFields}${returnedField}, ${quotedHeight} AS minEligibleHeight, ${cancelColumn} AS cancelId
         , ${liabilityColumns} ${compensationColumns} ${frontierColumn} ${cancelFrontierColumn} ${receiveColumns} ${taskPriceColumn} ${buyerReceiveColumn} ${canceledColumn}
       ${orderTables} ${cancelTable} ${liabilityTable} ${compensationTable} ${frontierTable} ${cancelFrontierTable} ${receiveTables} ${taskPriceTable}
       ${buyerReceiveTable} ${canceledTable}
@@ -1955,6 +2143,11 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
       if (includePending && row.settledAt === null && !invoiceCanceled) openInvoices.push(fixtureId(row.orderId, 'orderId'));
       const current = reconciliationStage(row);
       stages[current.stage] += 1;
+      compensatedMsat += BigInt(row.returnedMsat ?? 0);
+      if (row.job === 'delivered' && row.liability === null && (row.paidMsat ?? 0) > row.amountMsat) {
+        keptCount += 1;
+        keptMsat += BigInt(row.paidMsat - row.amountMsat);
+      }
       if (row.payoutReceiptId) {
         compensatedCount += 1;
         compensatedMsat += BigInt(owedMsat(row));
@@ -1982,10 +2175,35 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
       if (superseded.length > 0) order.supersededOperations = superseded;
       const failedPayouts = version >= 22 ? readFailedPayouts(db, id) : [];
       if (failedPayouts.length > 0) order.failedPayouts = failedPayouts;
+      const partialPayouts = version >= 28 ? readPartialPayouts(db, id) : [];
+      if (partialPayouts.length > 0) order.partialPayouts = partialPayouts;
+      const laterPayments = version >= 28 ? readLaterPayments(db, id) : [];
+      if (laterPayments.length > 0) order.laterPayments = laterPayments;
       if (order.buyerReceiveTask) {
         const receipt = readBuyerReceiveReceipt(db, id);
         if (receipt) order.buyerReceiveReceipt = receipt;
       }
+    }
+    const laterPayments = [];
+    const later = version >= 28 ? db.prepare(`
+      SELECT order_id AS orderId, amount_msat AS amountMsat, payout_id AS payoutId, receipt_id AS receiptId
+      FROM later_payments ORDER BY order_id, number
+    `).all() : [];
+    for (const { orderId: id, amountMsat, payoutId, receiptId } of later) {
+      if (receiptId === null) {
+        outstandingCount += 1;
+        outstandingMsat += BigInt(amountMsat);
+        laterPayments.push({
+          orderId: fixtureId(id, 'orderId'), stage: payoutId === null ? 'payment-liability' : 'compensation-unresolved', amountMsat,
+        });
+      } else {
+        compensatedCount += 1;
+        compensatedMsat += BigInt(amountMsat);
+      }
+    }
+    if (version >= 28) {
+      const { total } = db.prepare('SELECT COALESCE(sum(collected_msat), 0) AS total FROM partial_payouts WHERE later_payment = 1').get();
+      compensatedMsat += BigInt(total);
     }
     db.exec('COMMIT');
     const report = {
@@ -1996,7 +2214,8 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     if (serializeProviderAccount) {
       report.providerAccount = { status: providerHeld ? 'held' : 'idle' };
     }
-    if (includePending) Object.assign(report, { pending, openInvoices });
+    if (minRefundMsat > 0) report.keptExcess = { count: keptCount, amountMsat: keptMsat.toString() };
+    if (includePending) Object.assign(report, { pending, openInvoices, ...(version >= 28 ? { laterPayments } : {}) });
     if (orderId !== undefined) report.order = selected.get(orderId);
     if (orderIds !== undefined) report.orders = requested.map((id) => selected.get(id));
     return report;
