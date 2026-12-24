@@ -571,6 +571,7 @@ function createHistory(path, seed, terms) {
         provider: receiver, reason: record.liability, fuseId: record.fuseId ?? undefined,
         shortfallHeight: record.shortfallHeight, minEligibleHeight: record.minEligibleHeight,
       };
+      claim.refundInvoice = refundInvoice(claim);
       // An excess waits until its Fuse is final. Every other claim is already owed in full.
       const block = blocks.get(order.fuseSlot);
       const excess = record.liability === 'overpaid' && record.job === 'delivered';
@@ -584,7 +585,7 @@ function createHistory(path, seed, terms) {
       order.refunded ??= claim.amountMsat;
       const collected = journal.readCompensation(order.orderId).payoutReceiptId ? null : loseReply(claim);
       if (collected !== null) {
-        assert.throws(() => journal.beginCompensation({ ...claim, amountMsat: claim.amountMsat - collected },
+        assert.throws(() => journal.beginCompensation({ ...claim, amountMsat: claim.amountMsat - collected, refundInvoice: undefined },
           excess ? witness('AccountBlock', order.fuseId, facts(block)) : undefined), /already in use/);
         if (collected === 0) {
           order.failedPayouts = [...(order.failedPayouts ?? []), claim.payoutId];
@@ -618,11 +619,12 @@ function createHistory(path, seed, terms) {
         ...again.approval, orderId: order.orderId, paymentId: order.paymentId, amountMsat: again.owed, network, provider: receiver,
         reason: 'paid-again',
       };
+      claim.refundInvoice = refundInvoice(claim);
       assert.equal(journal.beginCompensation(claim).executionAuthorized, !started);
       const collected = loseReply(claim);
       if (collected === null && !chance(0.7)) return;
       if (collected === null) journal.observeCompensation(order.orderId, { ...claim, state: 'confirmed', receiptId: id('receipt') });
-      else assert.throws(() => journal.beginCompensation({ ...claim, amountMsat: claim.amountMsat - collected }), /already in use/);
+      else assert.throws(() => journal.beginCompensation({ ...claim, amountMsat: claim.amountMsat - collected, refundInvoice: undefined }), /already in use/);
       const paid = collected ?? claim.amountMsat;
       if (paid === 0) lose(order, claim);
       Object.assign(again, { approval: undefined, owed: again.owed - paid, closed: again.closed + paid, partial: again.partial || paid < claim.amountMsat && paid > 0 });
@@ -645,7 +647,13 @@ function createHistory(path, seed, terms) {
     },
   };
 
+  // The text names the payout, so that a mix-up is noticed.
+  const refundText = (payoutId) => `lnbcrt1${payoutId.replaceAll('-', '')}`;
+  const refundInvoice = ({ payoutId, amountMsat }) =>
+    ({ paymentRequest: refundText(payoutId), amountMsat, expiresAt: 4_000_000_000_000, closedChannels: [] });
+
   function check() {
+    const openRefunds = [];
     const totals = { committed: 0, reserved: 0, claims: 0, open: 0, closed: 0 };
     const unfinished = [];
     const paidAgain = [];
@@ -676,6 +684,15 @@ function createHistory(path, seed, terms) {
       }
       assert.equal(record.receiveHeight ?? undefined, order.returned, 'the newest return is not recorded');
       if (inventory in totals) totals[inventory] += lot;
+      const own = journal.readCompensation(order.orderId);
+      const open = [own?.payoutReceiptId === null ? own : undefined, order.again?.approval].filter(Boolean);
+      openRefunds.push(...open.map(({ payoutId }) => [order.orderId, payoutId]));
+      for (const { payoutId } of open) {
+        assert.equal(journal.readPayoutStatus(order.orderId, payoutId).refundInvoice.paymentRequest, refundText(payoutId));
+      }
+      for (const payoutId of [own?.payoutReceiptId && own.payoutId, ...(order.failedPayouts ?? [])].filter(Boolean)) {
+        assert.equal(journal.readPayoutStatus(order.orderId, payoutId).refundInvoice.paymentRequest, null, 'a closed refund could be sent again');
+      }
       const paidOut = Boolean(journal.readCompensation(order.orderId)?.payoutReceiptId) || (liability !== null && owed(order, record) === 0);
       if (inventory === 'committed' || (liability !== null && !paidOut)) {
         const idle = inventory === 'committed' && !order.cancelId ? journal.readReclaimTerms(order.orderId) : null;
@@ -706,6 +723,7 @@ function createHistory(path, seed, terms) {
       unfinished.sort(), 'the report does not list exactly the orders that still need a step');
     assert.deepEqual(report.openInvoices, orders.filter(({ paid, invoiceCanceled }) => !paid && !invoiceCanceled)
       .map(({ orderId }) => orderId).sort(), 'the report does not list exactly the invoices that can still be paid');
+    assert.deepEqual(report.openRefunds.map(({ orderId, payoutId }) => [orderId, payoutId]).sort(), openRefunds.sort(), 'an open refund is not listed');
     assert.deepEqual(report.laterPayments.map((claim) => [claim.orderId, claim.stage, claim.amountMsat]).sort(), paidAgain.sort(),
       'the report does not list exactly the later payments that are still owed');
     assert.equal(report.providerAccount.status, uncertain() === 0 ? 'idle' : 'held');

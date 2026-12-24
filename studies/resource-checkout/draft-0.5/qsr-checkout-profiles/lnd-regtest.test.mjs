@@ -41,9 +41,12 @@ function replay(t, name) {
     const approval = {
       orderId, paymentId, network, provider: receiver, amountMsat: payout.amountMsat, reason: payout.reason,
       approvalId: `fixture-approval-${index}`, destination: `fixture-destination-${index}`, payoutId: lndFixturePaymentId(payout.paymentHash),
+      // The text of the invoice is not in the record.
+      refundInvoice: {
+        paymentRequest: 'lnbcrt1fixture', amountMsat: payout.amountMsat, expiresAt: payout.invoiceExpiresAt, closedChannels: payout.closedChannels,
+      },
     };
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
-    const { invoiceExpiresAt, closedChannels } = payout;
     let current;
     const reader = createLndFixturePayoutObserver({
       journal, clock: () => now,
@@ -52,7 +55,7 @@ function replay(t, name) {
     return payout.observations.map((observation) => {
       current = observation;
       now = observation.at;
-      const { status, receiptId } = reader.observePayout({ ...approval, invoiceExpiresAt, closedChannels });
+      const { status, receiptId } = reader.observePayout(approval);
       if (status === 'payout-partly-paid') {
         // The customer's own node said what arrived, so the operator can record it.
         const { collectedMsat } = payout.customer;

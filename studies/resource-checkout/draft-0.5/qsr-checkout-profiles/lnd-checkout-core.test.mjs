@@ -442,6 +442,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       DROP TABLE partial_payouts;
       DROP TABLE payout_decisions;
       DROP TABLE later_payments;
+      DROP TABLE refund_invoices;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
       ALTER TABLE receive_frontiers DROP COLUMN planned_price;
@@ -453,7 +454,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 28);
+  assert.equal(report.schemaVersion, 30);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);
@@ -496,6 +497,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
       DROP TABLE partial_payouts;
       DROP TABLE payout_decisions;
       DROP TABLE later_payments;
+      DROP TABLE refund_invoices;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
       ALTER TABLE receive_frontiers DROP COLUMN planned_price;
@@ -508,7 +510,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
   assert.equal(readReconciliation(f.path).schemaVersion, 18);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 28);
+  assert.equal(readReconciliation(f.path).schemaVersion, 30);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   assert.equal(f.journal.beginCompensation(intent).executionAuthorized, false);
   assert.equal(f.journal.acceptSettlement({ ...settle(partial, 1), partial: true }).liability, 'underpaid');
@@ -558,14 +560,17 @@ test('money that arrives after the settlement is owed beside the order and refun
   assert.equal(f.journal.observeCompensation(orderId, failed).failed, true);
   assert.equal(collect(12_000).laterPayments[0].amountMsat, 7_000);
   // The refund that was recorded as failed arrived after all. Its money counts, so only the rest is approved.
-  assert.deepEqual(f.journal.readPayoutStatus(orderId, intent.payoutId), { status: 'failed', replaceable: true, decided: false, collectedMsat: 0, amountMsat: 6_000 });
+  const terms = { paymentId, destination: intent.destination, refundInvoice: null };
+  assert.deepEqual(f.journal.readPayoutStatus(orderId, intent.payoutId),
+    { status: 'failed', replaceable: true, decided: false, collectedMsat: 0, amountMsat: 6_000, ...terms });
   for (const attempt of ['first', 'repeated']) assert.equal(confirm(f, intent, 'fixture-late-receipt'), 'fixture-late-receipt', attempt);
   assert.deepEqual(owedAndPaid(f), [1, '1000', 0, '6000']);
   const second = { ...intent, amountMsat: 1_000, approvalId: 'fixture-second-approval', payoutId: 'fixture-second-payout' };
   assert.throws(() => f.journal.beginCompensation({ ...second, amountMsat: 7_000 }), /does not match/);
   assert.equal(f.journal.beginCompensation(second).executionAuthorized, true);
   assert.deepEqual([intent, second].map(({ payoutId }) => f.journal.readPayoutStatus(orderId, payoutId)),
-    [{ status: 'partly-paid', replaceable: false, decided: false, collectedMsat: 6_000, amountMsat: 6_000 }, { status: 'open', replaceable: false }]);
+    [{ status: 'partly-paid', replaceable: false, decided: false, collectedMsat: 6_000, amountMsat: 6_000, ...terms },
+      { status: 'open', replaceable: false, amountMsat: 1_000, ...terms }]);
   assert.equal(f.journal.readPayoutStatus(orderId, 'fixture-unknown-payout'), null);
   for (const attempt of ['first', 'repeated']) assert.equal(confirm(f, second), orderId + '-receipt', attempt);
   assert.throws(() => f.journal.observeCompensation(orderId, { ...second, state: 'failed' }), /confirmed payout cannot fail/);
@@ -822,7 +827,7 @@ test('a v26 journal keeps its claims and refunds and can then record later and p
   const before = owedAndPaid(f);
   f.journal.close();
   const older = new DatabaseSync(f.path);
-  older.exec(`DROP TABLE partial_payouts; DROP TABLE payout_decisions; DROP TABLE later_payments; ALTER TABLE failed_payouts DROP COLUMN later_payment;
+  older.exec(`DROP TABLE partial_payouts; DROP TABLE payout_decisions; DROP TABLE later_payments; DROP TABLE refund_invoices; ALTER TABLE failed_payouts DROP COLUMN later_payment;
     UPDATE policy SET terms = json_remove(terms, '$.minRefundMsat'); PRAGMA user_version = 26;`);
   older.close();
   // The report reads the old file without changing it.
@@ -832,7 +837,7 @@ test('a v26 journal keeps its claims and refunds and can then record later and p
     reopenJournal(f.path, { clock: () => 11_500, readFixtureAnchor: () => { throw new Error('offline'); } }).close();
     f.reopen();
   };
-  for (const [version, step] of [[26, () => {}], [28, upgrade]]) {
+  for (const [version, step] of [[26, () => {}], [30, upgrade]]) {
     step();
     assert.deepEqual([readReconciliation(f.path).schemaVersion, ...owedAndPaid(f)], [version, ...before]);
     assert.deepEqual(readReconciliation(f.path, { orderId: failing.orderId }).order.failedPayouts, failedPayouts);

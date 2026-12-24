@@ -13,9 +13,9 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
 // Since v26 a recorded return keeps its lot committed until it is final. Since v28 a refund can be paid in part, and money
-// that arrives after the settlement has a claim of its own.
-const schemaVersion = 28;
-const providerPlasmaSchemaVersion = 29;
+// that arrives after the settlement has a claim of its own. Since v30 the journal keeps the invoice of an approved refund.
+const schemaVersion = 30;
+const providerPlasmaSchemaVersion = 31;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
@@ -200,6 +200,18 @@ const laterPaymentSchema = `
   ) STRICT;
 `;
 
+// What it takes to send an approved refund and to judge its failure, so that a restart loses nothing. The text of the
+// invoice is needed only while the payout is open. Without it nobody can send a refund again that already has an outcome.
+const refundInvoiceSchema = `
+  CREATE TABLE refund_invoices (
+    payout_id TEXT PRIMARY KEY,
+    payment_request TEXT,
+    expires_at INTEGER NOT NULL CHECK (expires_at > 0),
+    closed_channels TEXT NOT NULL,
+    failed_since INTEGER
+  ) STRICT;
+`;
+
 const preparationSchema = ({ preparation, parent }) => `
   CREATE TABLE ${preparation} (
     order_id TEXT PRIMARY KEY REFERENCES ${parent} (order_id),
@@ -292,6 +304,7 @@ const schema = `
   ${failedPayoutSchema}
   ${partialPayoutSchema}
   ${laterPaymentSchema}
+  ${refundInvoiceSchema}
 `;
 
 const orderColumns = `
@@ -413,6 +426,29 @@ function readLaterPayments(db, orderId) {
       receipt_id AS payoutReceiptId
     FROM later_payments WHERE order_id = ? ORDER BY number
   `).all(orderId).map((row) => ({ ...row }));
+}
+
+function readRefundInvoice(db, payoutId) {
+  const row = db.prepare(`
+    SELECT payment_request AS paymentRequest, expires_at AS expiresAt, closed_channels AS closedChannels, failed_since AS failedSince
+    FROM refund_invoices WHERE payout_id = ?
+  `).get(payoutId);
+  return row ? { ...row, closedChannels: JSON.parse(row.closedChannels) } : null;
+}
+
+// LND reads no invoice that is longer than this.
+const longestInvoice = 7_089;
+
+function checkRefundInvoice(invoice, amountMsat, createdAt) {
+  const { paymentRequest, expiresAt, closedChannels } = invoice;
+  requireCondition(typeof paymentRequest === 'string' && paymentRequest.length <= longestInvoice && /^ln[a-z0-9]+$/.test(paymentRequest),
+    'the text of the refund invoice is required in small letters');
+  // What is owed can have changed since the invoice was checked, and LND pays whatever an invoice asks for.
+  requireCondition(invoice.amountMsat === amountMsat, 'the refund invoice asks for another amount');
+  // An expiry in seconds, as LND gives it, would look long past and open the claim at once.
+  requireCondition(Number.isSafeInteger(expiresAt) && expiresAt > createdAt, 'the expiry of the refund invoice is required in milliseconds');
+  requireCondition(Array.isArray(closedChannels) && closedChannels.every((point) => typeof point === 'string'),
+    'the channels that were closed before the refund are required');
 }
 
 function payoutTable(order) {
@@ -624,6 +660,7 @@ function upgradeJournal(db, readFixtureAnchor) {
   if (version < 22) db.exec(failedPayoutSchema);
   else if (version < 28) db.exec(`ALTER TABLE failed_payouts ADD COLUMN ${laterPaymentColumn};`);
   if (version < 28) db.exec(`${partialPayoutSchema} ${laterPaymentSchema}`);
+  if (version < 30) db.exec(refundInvoiceSchema);
   if (version < 24) {
     // Older versions than these create the tables above, with the column.
     const existing = publications.filter((_, index) => version >= 6 + index).map(({ frontier }) => frontier);
@@ -1251,20 +1288,58 @@ class Journal {
   }
 
   /**
-   * What the journal knows about one payout of an order: `open`, `paid`, `partly-paid`, `failed` or null. What a former payout
-   * paid can still be recorded while no other one was approved for its claim. Then it is replaceable. It is decided once an
-   * operator recorded what the customer collected, also if that was nothing.
+   * What the journal knows about one payout of an order. Its status is `open`, `paid`, `partly-paid` or `failed`. What a former
+   * payout paid can still be recorded while no other one was approved for its claim. Then it is replaceable. It is decided once
+   * an operator recorded what the customer collected, also if that was nothing. The refundInvoice is null if none was approved
+   * with the payout, and it has no paymentRequest any more once the payout has an outcome.
    */
   readPayoutStatus(orderId, payoutId) {
     const order = this.#order(orderId);
     const former = this.#formerPayout(orderId, payoutId);
     const claim = this.#claim(order, former ? former.laterPayment === true : this.#isLaterPayout(orderId, payoutId), payoutId);
+    const terms = { paymentId: order.paymentId, refundInvoice: readRefundInvoice(this.#db, payoutId) };
     if (former) {
-      const { status, collectedMsat = 0, amountMsat } = former;
-      return { status, replaceable: claim !== null && claim.payout === null, decided: this.#lastDecision(payoutId) !== undefined, collectedMsat, amountMsat };
+      const { status, destination, collectedMsat = 0, amountMsat } = former;
+      return {
+        status, replaceable: claim !== null && claim.payout === null, decided: this.#lastDecision(payoutId) !== undefined,
+        collectedMsat, amountMsat, destination, ...terms,
+      };
     }
     if (claim.payout?.payoutId !== payoutId) return null;
-    return { status: claim.payout.payoutReceiptId === null ? 'open' : 'paid', replaceable: false };
+    const { payoutReceiptId, destination } = claim.payout;
+    return { status: payoutReceiptId === null ? 'open' : 'paid', replaceable: false, amountMsat: claim.owedMsat, destination, ...terms };
+  }
+
+  /**
+   * Keep when an approved refund was first seen as failed, and return that time. Null forgets it, because the refund is on its
+   * way again or was paid. A time in the future comes from a clock that was wrong, so the new one replaces it.
+   */
+  noteFailedPayout(payoutId, seenAt) {
+    if (seenAt !== null) integer(seenAt, 'seenAt', 0);
+    return this.#write(() => {
+      this.#db.prepare(`
+        UPDATE refund_invoices SET failed_since = CASE WHEN ?1 IS NULL THEN NULL ELSE min(COALESCE(failed_since, ?1), ?1) END WHERE payout_id = ?2
+      `).run(seenAt, payoutId);
+      return readRefundInvoice(this.#db, payoutId)?.failedSince ?? null;
+    });
+  }
+
+  #forgetRefundText(payoutId) {
+    this.#db.prepare('UPDATE refund_invoices SET payment_request = NULL WHERE payout_id = ?').run(payoutId);
+  }
+
+  // An approval from before v30 has no invoice yet. It can be added, but nobody knows any more which channels were closed
+  // before the refund was sent. So every closed channel has to count.
+  #keepRefundInvoice(payout, { paymentRequest, expiresAt, closedChannels }, approvedNow) {
+    const { payoutId, payoutReceiptId } = payout;
+    const known = readRefundInvoice(this.#db, payoutId);
+    if (known || payoutReceiptId !== null) {
+      requireCondition(payoutReceiptId !== null || known.paymentRequest === paymentRequest, 'the refund was approved with another invoice');
+      return;
+    }
+    requireCondition(approvedNow || closedChannels.length === 0, 'an invoice that is added later must name no closed channels');
+    this.#db.prepare('INSERT INTO refund_invoices VALUES (?, ?, ?, ?, NULL)')
+      .run(payoutId, paymentRequest, expiresAt, JSON.stringify(closedChannels));
   }
 
   /**
@@ -1299,9 +1374,13 @@ class Journal {
       .run(payoutId, orderId, approvalId, destination, receiptId, amountMsat, collectedMsat, Number(laterPayment));
   }
 
+  /**
+   * Approve one payout for a claim. The refundInvoice comes from checkLndFixtureRefundInvoice(). It is kept with the approval,
+   * so that the refund can be sent and observed after a restart. An approval that is repeated authorizes nothing.
+   */
   beginCompensation({
     orderId, paymentId, amountMsat, network, provider, approvalId, destination, payoutId,
-    reason, fuseId, shortfallHeight, minEligibleHeight,
+    reason, fuseId, shortfallHeight, minEligibleHeight, refundInvoice,
   }, fuseObservation) {
     fixtureId(approvalId, 'approvalId');
     fixtureId(destination, 'destination');
@@ -1320,10 +1399,12 @@ class Journal {
         claim.owedMsat === amountMsat && amountMsat > 0 &&
         network === fixtureProfile.network && provider === fixtureProfile.receiver,
       'compensation approval does not match the original payment liability');
+      if (refundInvoice !== undefined) checkRefundInvoice(refundInvoice, amountMsat, order.createdAt);
       const existing = claim.payout;
       if (existing) {
         requireCondition(existing.approvalId === approvalId && existing.destination === destination &&
           existing.payoutId === payoutId, 'compensation approval conflicts with the original payout');
+        if (refundInvoice !== undefined) this.#keepRefundInvoice(existing, refundInvoice, false);
         return { ...existing, executionAuthorized: false };
       }
       requireCondition(later || liability !== 'overpaid' || order.job === null || this.#fuseIsFinal(order, fuseObservation),
@@ -1331,7 +1412,9 @@ class Journal {
       requireCondition(approvalId !== payoutId && !this.#decisionIdentityUsed(approvalId) &&
         !this.#decisionIdentityUsed(payoutId), 'compensation identity already in use');
       claim.approve(approvalId, destination);
-      return { approvalId, payoutId, destination, payoutReceiptId: null, executionAuthorized: true };
+      const payout = { approvalId, payoutId, destination, payoutReceiptId: null };
+      if (refundInvoice !== undefined) this.#keepRefundInvoice(payout, refundInvoice, true);
+      return { ...payout, executionAuthorized: true };
     });
   }
 
@@ -1378,6 +1461,7 @@ class Journal {
       if (state === 'failed') {
         if (intent.payoutReceiptId !== null) throw new PayoutConflictError('a confirmed payout cannot fail');
         claim.reopen();
+        this.#forgetRefundText(payoutId);
         this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?, ?)').run(payoutId, orderId, intent.approvalId,
           intent.destination, claim.owedMsat, Number(later));
         return { ...intent, failed: true };
@@ -1388,6 +1472,7 @@ class Journal {
       }
       requireCondition(!this.#decisionIdentityUsed(observation.receiptId), 'compensation receipt already in use');
       claim.confirm(observation.receiptId);
+      this.#forgetRefundText(payoutId);
       return { ...intent, payoutReceiptId: observation.receiptId };
     });
   }
@@ -1437,6 +1522,7 @@ class Journal {
         (knownReceipt === null ? !this.#decisionIdentityUsed(receiptId) : knownReceipt === receiptId)),
       'compensation identity already in use');
       reopen();
+      this.#forgetRefundText(payoutId);
       this.#creditFormerPayout(order, former, receiptId, collectedMsat);
       this.#db.prepare('INSERT INTO payout_decisions VALUES (?, ?, ?)').run(decisionId, payoutId, collectedMsat);
       return answer();
@@ -2291,6 +2377,12 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
         if (receipt) order.buyerReceiveReceipt = receipt;
       }
     }
+    const openRefunds = version >= 30 ? db.prepare(`
+      SELECT order_id AS orderId, payout_id AS payoutId FROM compensations WHERE receipt_id IS NULL
+      UNION ALL SELECT order_id, payout_id FROM shortfall_compensations WHERE receipt_id IS NULL
+      UNION ALL SELECT order_id, payout_id FROM later_payments WHERE receipt_id IS NULL AND payout_id IS NOT NULL
+      ORDER BY 1, 2
+    `).all().map((row) => ({ orderId: fixtureId(row.orderId, 'orderId'), payoutId: fixtureId(row.payoutId, 'payoutId') })) : [];
     const laterPayments = [];
     const later = version >= 28 ? db.prepare(`
       SELECT order_id AS orderId, amount_msat AS amountMsat, payout_id AS payoutId, receipt_id AS receiptId
@@ -2323,6 +2415,8 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     }
     if (minRefundMsat > 0) report.keptExcess = { count: keptCount, amountMsat: keptMsat.toString() };
     if (includePending) Object.assign(report, { pending, openInvoices, ...(version >= 28 ? { laterPayments } : {}) });
+    // Every refund whose outcome is not known, so that a new process knows which ones to look at.
+    if (includePending && version >= 30) report.openRefunds = openRefunds;
     if (orderId !== undefined) report.order = selected.get(orderId);
     if (orderIds !== undefined) report.orders = requested.map((id) => selected.get(id));
     return report;

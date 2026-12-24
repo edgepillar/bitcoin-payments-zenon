@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { createJournal } from './qsr-checkout-journal/journal.mjs';
+import { createJournal, reopenJournal } from './qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from './qsr-checkout-journal/fixture-profiles.mjs';
 import { createLndFixtureObserver, lndFixturePaymentId } from './qsr-checkout-profiles/lnd-lookup.mjs';
 import { checkLndFixtureRefundInvoice, createLndFixturePayoutObserver, trackPath } from './qsr-checkout-profiles/lnd-payout.mjs';
@@ -251,7 +251,7 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
   };
   const path = join(root, `${name}.sqlite`);
   writeFileSync(path, ''); // The journal only opens a file that its caller created.
-  const journal = createJournal(path, { clock: () => now, policy });
+  let journal = createJournal(path, { clock: () => now, policy });
   const orderId = `fixture-regtest-${name}`;
   const order = journal.quote({ orderId, paymentId: lndFixturePaymentId(secret.hash), beneficiary: 'fixture-regtest-beneficiary' });
   const record = { paymentHash: secret.hash, quoteLifetimeMs, createdAt: order.createdAt, observations: [] };
@@ -289,23 +289,31 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
     const { liability: reason, paidMsat: amountMsat, paymentId } = journal.readOrder(orderId);
     const refund = newSecret();
     const refundInvoice = await addInvoice('payer', refund, { ...terms, amount: amountMsat });
-    const { status: checked, payoutId, invoiceExpiresAt, closedChannels } = await checkRefundInvoice(
+    const { status: checked, payoutId, refundInvoice: fitting } = await checkRefundInvoice(
       refund, refundInvoice, amountMsat, { minLifetimeMs: 0 }); // The trial cannot wait for five minutes.
     assert.equal(checked, 'refund-ready');
     record.payouts ??= [];
     const number = record.payouts.length + 1;
     const approval = {
       orderId, paymentId, amountMsat, network: fixtureProfile.network, provider: fixtureProfile.receiver, reason,
-      approvalId: `fixture-approval-${number}`, destination: `fixture-refund-invoice-${number}`, payoutId,
+      approvalId: `fixture-approval-${number}`, destination: `fixture-refund-invoice-${number}`, payoutId, refundInvoice: fitting,
     };
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
+    const { expiresAt: invoiceExpiresAt, closedChannels } = fitting;
     const payout = { paymentHash: refund.hash, amountMsat, reason, invoiceExpiresAt, closedChannels, observations: [] };
     record.payouts.push(payout);
-    let answers;
-    const reader = createLndFixturePayoutObserver({ journal, clock: () => now, readFixtureLookup: (lookup) => fromAnswers(answers)(lookup) });
+    // A new process that knows nothing but the journal.
+    const restart = () => {
+      journal.close();
+      journal = reopenJournal(path, { clock: () => now });
+    };
     return {
       secret: refund,
-      send: (fields) => send('provider', refundInvoice, fields),
+      send(fields) {
+        restart();
+        const { paymentRequest } = journal.readPayoutStatus(orderId, payoutId).refundInvoice;
+        return send('provider', { payment_request: paymentRequest }, fields);
+      },
       sendParts: (parts) => parts.map(([path, amount]) =>
         inBackground(sendPart(path, refund, refundInvoice, amount, amountMsat, 'provider'))),
       /** What the customer's own node says about this refund. */
@@ -320,8 +328,10 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
         const answer = await paymentAnswer(refund);
         const payment = answer?.payment ?? null;
         const channels = await channelAnswers();
-        answers = { [trackPath(refund.hash)]: answer, ...channels };
-        const { status } = reader.observePayout({ ...approval, invoiceExpiresAt, closedChannels });
+        const answers = { [trackPath(refund.hash)]: answer, ...channels };
+        restart();
+        const { status } = createLndFixturePayoutObserver({ journal, clock: () => now, readFixtureLookup: fromAnswers(answers) })
+          .observePayout({ orderId, payoutId });
         const last = payout.observations.at(-1);
         if (last?.outcome === status && last.payment?.failure_reason === payment?.failure_reason) return status;
         payout.observations.push({ at: now, payment, channels, outcome: status });

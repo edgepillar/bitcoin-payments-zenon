@@ -39,9 +39,9 @@ function closedChannels(readFixtureLookup) {
 
 /**
  * Checks a refund invoice of the customer before it is approved. LND pays whatever an invoice asks for, and the journal
- * cannot close a claim with another amount. A `refund-ready` answer holds what the approval and observePayout() need. Save
- * it before the approval. The invoice must live long enough to be paid, and not so long that a failed refund blocks the claim.
- * An ordinary LND invoice lives for one day, so the limit leaves an hour for a customer's clock that runs ahead.
+ * cannot close a claim with another amount. A `refund-ready` answer holds the payoutId and the refundInvoice for the approval.
+ * The invoice must live long enough to be paid, and not so long that a failed refund blocks the claim. An ordinary LND invoice
+ * lives for one day, so the limit leaves an hour for a customer's clock that runs ahead.
  */
 export function checkLndFixtureRefundInvoice({
   paymentRequest, owedMsat, readFixtureLookup, clock, minLifetimeMs = 300_000, maxLifetimeMs = 90_000_000,
@@ -50,24 +50,28 @@ export function checkLndFixtureRefundInvoice({
   if (typeof paymentRequest !== 'string' || !/^(ln[a-z0-9]+|LN[A-Z0-9]+)$/.test(paymentRequest)) {
     return { status: 'refund-invoice-invalid' };
   }
+  const invoiceText = paymentRequest.toLowerCase();
   try {
-    const response = readFixtureLookup({ method: 'GET', path: `/v1/payreq/${paymentRequest.toLowerCase()}` });
+    const response = readFixtureLookup({ method: 'GET', path: `/v1/payreq/${invoiceText}` });
     if (response === null || response === undefined) return { status: 'refund-invoice-invalid' };
     const decoded = trusted(response, 'decoded');
-    const invoiceExpiresAt = 1_000 * (Number(decoded?.timestamp) + Number(decoded?.expiry));
-    if (!hex32.test(decoded?.payment_hash) || !Number.isSafeInteger(invoiceExpiresAt) || !decoded.features) {
+    const expiresAt = 1_000 * (Number(decoded?.timestamp) + Number(decoded?.expiry));
+    if (!hex32.test(decoded?.payment_hash) || !Number.isSafeInteger(expiresAt) || !decoded.features) {
       return { status: 'invalid-observation' };
     }
     // A payment of an AMP invoice has a hash of its own, so the refund could not be found by the hash of the invoice.
     if (decoded.features[30] || decoded.features[31]) return { status: 'refund-invoice-invalid' };
     if (decoded.num_msat !== String(owedMsat)) return { status: 'refund-wrong-amount' };
-    const lifetimeMs = invoiceExpiresAt - clock();
+    const lifetimeMs = expiresAt - clock();
     if (lifetimeMs <= 0 || lifetimeMs < minLifetimeMs || lifetimeMs > maxLifetimeMs) return { status: 'refund-wrong-expiry' };
     const known = readFixtureLookup({ method: 'GET', path: trackPath(decoded.payment_hash) });
     if (known !== null && known !== undefined) return { status: 'refund-already-known' };
     const channels = closedChannels(readFixtureLookup);
     if (channels === null) return { status: 'invalid-observation' };
-    return { status: 'refund-ready', payoutId: lndFixturePaymentId(decoded.payment_hash), invoiceExpiresAt, closedChannels: channels };
+    return {
+      status: 'refund-ready', payoutId: lndFixturePaymentId(decoded.payment_hash),
+      refundInvoice: { paymentRequest: invoiceText, amountMsat: owedMsat, expiresAt, closedChannels: channels },
+    };
   } catch {
     return { status: 'unavailable' };
   }
@@ -83,27 +87,17 @@ export function checkLndFixtureRefundInvoice({
  * refund was on its way. If it was a channel of this node, the failure is left to the operator. A channel between other
  * nodes stays invisible.
  *
- * The reader remembers when it first saw a failure. Keep one reader for as long as a refund is open. A new one starts to
- * count again, so a job that creates one for every look never records a failure.
+ * The journal holds everything that has to survive a restart: the refund invoice and the time at which a failure was first seen.
  */
 export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clock }) {
-  if (typeof journal?.observeCompensation !== 'function' || typeof readFixtureLookup !== 'function' || typeof clock !== 'function') {
+  if (typeof journal?.readPayoutStatus !== 'function' || typeof readFixtureLookup !== 'function' || typeof clock !== 'function') {
     throw new TypeError('A journal, a fixture lookup and a clock are required');
   }
-  const failedSince = new Map();
   return Object.freeze({
-    /**
-     * Takes the approval that beginCompensation() accepted, together with the invoiceExpiresAt and closedChannels that
-     * checkLndFixtureRefundInvoice() returned before it.
-     */
-    observePayout({ orderId, paymentId, payoutId, destination, invoiceExpiresAt, closedChannels: closedBefore }) {
+    /** Takes one refund that was approved with beginCompensation(). readReconciliation() lists the open ones as openRefunds. */
+    observePayout({ orderId, payoutId }) {
       const hash = lookupHash(payoutId);
       if (hash === null) throw new TypeError('The payout must name the payment hash of the refund invoice');
-      // An expiry in seconds, as LND gives it, would look long past and open the claim at once.
-      if (!Number.isSafeInteger(invoiceExpiresAt) || !(invoiceExpiresAt > journal.readOrder(orderId)?.createdAt)) {
-        throw new TypeError('The expiry of the refund invoice is required in milliseconds');
-      }
-      if (!Array.isArray(closedBefore)) throw new TypeError('The channels that were closed before the refund are required');
       const askedAt = clock();
       const result = (status) => ({ status, orderId, payoutId });
       let response;
@@ -112,24 +106,28 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       } catch {
         return result('unavailable');
       }
+      const known = journal.readPayoutStatus(orderId, payoutId);
+      if (known === null) throw new TypeError('The payout was never approved');
       // LND does not know the payment. A request can still be on its way, and a paid refund that was deleted from LND looks
       // the same. So this alone is no failure.
       if (response === null || response === undefined) return result('payout-unknown');
       const payment = trusted(response, 'payment');
       const state = outcomes.get(payment?.status);
       if (state === undefined || payment.payment_hash !== hash) return result('invalid-observation');
-      if (state !== 'failed') failedSince.delete(payoutId);
-      const known = journal.readPayoutStatus(orderId, payoutId);
+      const { paymentId, destination, refundInvoice } = known;
+      if (state !== 'failed' && refundInvoice?.failedSince != null) journal.noteFailedPayout(payoutId, null);
       // Money on its way for anything but the open approval would be paid beside it.
-      if (state === 'in-flight') return result(['open', 'paid'].includes(known?.status) ? 'payout-in-flight' : 'payout-conflict');
-      if (known?.status === 'partly-paid' || (known?.decided && state === 'confirmed')) {
+      if (state === 'in-flight') return result(['open', 'paid'].includes(known.status) ? 'payout-in-flight' : 'payout-conflict');
+      if (known.status === 'partly-paid' || (known.decided && state === 'confirmed')) {
         // An operator already recorded what the customer collected. LND cannot know that better, so its answer changes nothing.
         const { collectedMsat: recordedMsat, amountMsat } = known;
         return { ...result(recordedMsat === amountMsat ? 'payout-confirmed' : 'payout-partly-paid'), recordedMsat, collectedMsat: collectedMsat(payment) };
       }
       if (state === 'failed') {
-        if (!failedSince.has(payoutId)) failedSince.set(payoutId, askedAt);
-        if (askedAt < Math.max(invoiceExpiresAt, failedSince.get(payoutId)) + failureMarginMs) return result('payout-failed-waiting');
+        if (refundInvoice === null) return result('refund-invoice-missing');
+        const { expiresAt, failedSince: seenAt } = refundInvoice;
+        const failedSince = seenAt !== null && seenAt <= askedAt ? seenAt : journal.noteFailedPayout(payoutId, askedAt);
+        if (askedAt < Math.max(expiresAt, failedSince) + failureMarginMs) return result('payout-failed-waiting');
         let closed;
         try {
           closed = closedChannels(readFixtureLookup);
@@ -137,7 +135,7 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
           return result('unavailable');
         }
         if (closed === null) return result('invalid-observation');
-        if (closed.some((point) => !closedBefore.includes(point))) return result('payout-failed-channel-closed');
+        if (closed.some((point) => !refundInvoice.closedChannels.includes(point))) return result('payout-failed-channel-closed');
       }
       const observation = {
         orderId, paymentId, payoutId, destination, network: fixtureProfile.network, provider: fixtureProfile.receiver, state,
@@ -154,8 +152,8 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         observation.receiptId = lndFixturePaymentId(preimage);
         if (collected < observation.amountMsat) {
           // Ask the customer what arrived. Then recordPartialPayout() keeps the rest owed, unless another refund was approved.
-          if (known?.status === 'paid') return result('payout-confirmed');
-          const recordable = known?.status === 'open' || known?.replaceable === true;
+          if (known.status === 'paid') return result('payout-confirmed');
+          const recordable = known.status === 'open' || known.replaceable;
           return { ...result(recordable ? 'payout-partly-paid' : 'payout-conflict'), collectedMsat: collected, receiptId: observation.receiptId };
         }
       }

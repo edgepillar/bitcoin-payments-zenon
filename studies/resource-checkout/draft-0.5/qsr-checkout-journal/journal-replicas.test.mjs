@@ -73,6 +73,7 @@ if (!isMainThread) {
       DROP TABLE partial_payouts;
       DROP TABLE payout_decisions;
       DROP TABLE later_payments;
+      DROP TABLE refund_invoices;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
       ALTER TABLE receive_frontiers DROP COLUMN planned_price;
@@ -91,7 +92,7 @@ if (!isMainThread) {
     writer.exec('COMMIT;');
     writer.close();
     assert.deepEqual(await opened, Array(replicas).fill({ value: 'open' }));
-    assert.equal(readReconciliation(path).schemaVersion, 29);
+    assert.equal(readReconciliation(path).schemaVersion, 31);
     const race = (request) => {
       turn += 1;
       const replies = answers();
