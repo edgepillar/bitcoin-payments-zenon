@@ -1251,16 +1251,17 @@ class Journal {
   }
 
   /**
-   * What the journal knows about one payout of an order: `open`, `paid`, `partly-paid` with the recorded amount, `failed` or
-   * null. What a former payout paid can still be recorded while no other one was approved for its claim. Then it is replaceable.
+   * What the journal knows about one payout of an order: `open`, `paid`, `partly-paid`, `failed` or null. What a former payout
+   * paid can still be recorded while no other one was approved for its claim. Then it is replaceable. It is decided once an
+   * operator recorded what the customer collected, also if that was nothing.
    */
   readPayoutStatus(orderId, payoutId) {
     const order = this.#order(orderId);
     const former = this.#formerPayout(orderId, payoutId);
     const claim = this.#claim(order, former ? former.laterPayment === true : this.#isLaterPayout(orderId, payoutId), payoutId);
     if (former) {
-      const { status, collectedMsat, amountMsat } = former;
-      return { status, replaceable: claim !== null && claim.payout === null, ...(status === 'failed' ? {} : { collectedMsat, amountMsat }) };
+      const { status, collectedMsat = 0, amountMsat } = former;
+      return { status, replaceable: claim !== null && claim.payout === null, decided: this.#lastDecision(payoutId) !== undefined, collectedMsat, amountMsat };
     }
     if (claim.payout?.payoutId !== payoutId) return null;
     return { status: claim.payout.payoutReceiptId === null ? 'open' : 'paid', replaceable: false };

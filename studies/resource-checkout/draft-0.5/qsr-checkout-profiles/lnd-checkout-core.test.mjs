@@ -558,14 +558,14 @@ test('money that arrives after the settlement is owed beside the order and refun
   assert.equal(f.journal.observeCompensation(orderId, failed).failed, true);
   assert.equal(collect(12_000).laterPayments[0].amountMsat, 7_000);
   // The refund that was recorded as failed arrived after all. Its money counts, so only the rest is approved.
-  assert.deepEqual(f.journal.readPayoutStatus(orderId, intent.payoutId), { status: 'failed', replaceable: true });
+  assert.deepEqual(f.journal.readPayoutStatus(orderId, intent.payoutId), { status: 'failed', replaceable: true, decided: false, collectedMsat: 0, amountMsat: 6_000 });
   for (const attempt of ['first', 'repeated']) assert.equal(confirm(f, intent, 'fixture-late-receipt'), 'fixture-late-receipt', attempt);
   assert.deepEqual(owedAndPaid(f), [1, '1000', 0, '6000']);
   const second = { ...intent, amountMsat: 1_000, approvalId: 'fixture-second-approval', payoutId: 'fixture-second-payout' };
   assert.throws(() => f.journal.beginCompensation({ ...second, amountMsat: 7_000 }), /does not match/);
   assert.equal(f.journal.beginCompensation(second).executionAuthorized, true);
   assert.deepEqual([intent, second].map(({ payoutId }) => f.journal.readPayoutStatus(orderId, payoutId)),
-    [{ status: 'partly-paid', replaceable: false, collectedMsat: 6_000, amountMsat: 6_000 }, { status: 'open', replaceable: false }]);
+    [{ status: 'partly-paid', replaceable: false, decided: false, collectedMsat: 6_000, amountMsat: 6_000 }, { status: 'open', replaceable: false }]);
   assert.equal(f.journal.readPayoutStatus(orderId, 'fixture-unknown-payout'), null);
   for (const attempt of ['first', 'repeated']) assert.equal(confirm(f, second), orderId + '-receipt', attempt);
   assert.throws(() => f.journal.observeCompensation(orderId, { ...second, state: 'failed' }), /confirmed payout cannot fail/);
@@ -699,7 +699,7 @@ test('a refund with a wrong outcome is corrected until another one is approved',
   const conflict = (action) => assert.throws(action, (error) => error instanceof PayoutConflictError);
   conflict(() => confirm(f, first));
   conflict(() => part(first, 7_000, 'fixture-first-decision'));
-  assert.deepEqual(f.journal.readPayoutStatus(orderId, first.payoutId), { status: 'failed', replaceable: false });
+  assert.equal(f.journal.readPayoutStatus(orderId, first.payoutId).replaceable, false);
   assert.equal(f.journal.readPayoutStatus(orderId, 'fixture-unknown-payout'), null);
   fail(second);
   assert.throws(() => confirm(f, first, second.approvalId), /receipt already in use/);

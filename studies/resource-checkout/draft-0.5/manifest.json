@@ -18,9 +18,9 @@
       "sha256": "e5580b832e4485a10f82f3e39af5f0f67fd7ebaa398f7795b228ddeef9b4f0fd"
     },
     {
-      "bytes": 40888,
+      "bytes": 41094,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "a9cc2e81cc0062318def5b2cbc207e0fb75e021e7d51be92a44db91094c9b423"
+      "sha256": "f399488c2326144a286388db104f986d3080ab95a506189379f704d3491dd675"
     },
     {
       "bytes": 21746,
@@ -108,9 +108,9 @@
       "sha256": "afd384a7781ed4b61026c49f2b873e94efdfc0438e46f1773640bad26ed41b10"
     },
     {
-      "bytes": 127243,
+      "bytes": 127339,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal.mjs",
-      "sha256": "edc289c5e56b4d5438d50eb26bc5ee9ad585e8e92062d56b626c798fadb24cf4"
+      "sha256": "a72b644094109d6ac73b7e530386cb4485500cb9e868db0533180fc35c356c17"
     },
     {
       "bytes": 8046,
@@ -178,9 +178,9 @@
       "sha256": "aa4d87ff60eef13a03de10bce37bc3656ae8d781499ff7fe1e42ef143b2ed0b9"
     },
     {
-      "bytes": 52110,
+      "bytes": 52152,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-checkout-core.test.mjs",
-      "sha256": "0376873e96441bf816cdf1cf27909303fb5790441017a240e596a9523ae7a71b"
+      "sha256": "c4376a7c6a3fdcea67d9c1550b17a0b9a462e6b806b1019548bdae9e28993f79"
     },
     {
       "bytes": 4485,
@@ -194,13 +194,13 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.mjs",
-      "bytes": 10927,
-      "sha256": "a40293978288c8aa7304db938ce5fd551b5dd35c897c154940b1165e7fb8e35b"
+      "bytes": 10972,
+      "sha256": "e0a315106eecfbe86de60036897590c37cb04ace436965545805f86d0c81276f"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.test.mjs",
-      "bytes": 21258,
-      "sha256": "2de9267cf1fc1261a3096558269b1f9f01b7f6888a7b026d6170cafd9275c623"
+      "bytes": 21860,
+      "sha256": "880b9c5c20337b3bb8cf51b061401cec395918580bac1b8548e9ea74c4c5b678"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-regtest.test.mjs",

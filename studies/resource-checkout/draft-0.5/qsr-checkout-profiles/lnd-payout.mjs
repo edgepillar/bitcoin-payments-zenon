@@ -122,7 +122,7 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       const known = journal.readPayoutStatus(orderId, payoutId);
       // Money on its way for anything but the open approval would be paid beside it.
       if (state === 'in-flight') return result(['open', 'paid'].includes(known?.status) ? 'payout-in-flight' : 'payout-conflict');
-      if (known?.status === 'partly-paid') {
+      if (known?.status === 'partly-paid' || (known?.decided && state === 'confirmed')) {
         // An operator already recorded what the customer collected. LND cannot know that better, so its answer changes nothing.
         const { collectedMsat: recordedMsat, amountMsat } = known;
         return { ...result(recordedMsat === amountMsat ? 'payout-confirmed' : 'payout-partly-paid'), recordedMsat, collectedMsat: collectedMsat(payment) };

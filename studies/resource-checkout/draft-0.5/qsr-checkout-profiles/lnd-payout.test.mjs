@@ -171,6 +171,14 @@ test('a refund that lost a part is not confirmed', (t) => {
   assert.deepEqual([again, amounts.recordedMsat, amounts.collectedMsat], ['payout-partly-paid', 7_000, 12_000]);
   assert.deepEqual([f.owed(), f.paid()], ['5000', '7000']);
   assert.equal(f.observe(approval, answer(preimage, 'IN_FLIGHT')), 'payout-conflict');
+  // That also holds if the operator learned that nothing arrived.
+  const decide = (amount, decisionId) =>
+    f.journal.recordPartialPayout(orderId, { payoutId: approval.payoutId, receiptId, collectedMsat: amount, decisionId });
+  decide(0, 'fixture-payout-nothing');
+  const { status: nothing, recordedMsat: none } = f.read(approval, answer(preimage, 'SUCCEEDED'));
+  assert.deepEqual([nothing, none, f.owed(), f.paid()], ['payout-partly-paid', 0, '12000', '0']);
+  assert.equal(f.observe(approval, answer(preimage, 'FAILED')), 'payout-failed-waiting');
+  decide(7_000, 'fixture-payout-after-all');
   const second = 'fc'.repeat(32);
   const rest = f.approve(2, second, { amountMsat: 5_000 });
   const paid = { value_msat: '5000', htlcs: [part('FAILED', 5_000), part('SUCCEEDED', 2_000), part('SUCCEEDED', 3_000)] };

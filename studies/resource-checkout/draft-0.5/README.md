@@ -132,7 +132,7 @@ Record a failure only when the payout can never succeed. The [refund reader](qsr
 | `payout-failed` | The failure is recorded, and the claim is open for one new approval. The customer can still have been paid if a channel between other nodes closed, which the provider's node does not show. The provider then pays only once. If the customer reports that, [record it](#refunds-that-arrived-in-part) before another refund is approved. |
 | `payout-failed-channel-closed` | A channel of the node closed since the refund invoice was checked, so the customer [may have been paid](draft-0.5-lnd-regtest.md#refunds) although LND reports a failure. Nothing is recorded. [Ask what arrived](#refunds-that-arrived-in-part). |
 | `payout-unknown` | LND does not know the payment. A request can still be on its way, or the payment was deleted from LND, which must never happen. Only if it is certain that the refund was never sent, wait until one minute after its invoice has expired and record the failure with `observeCompensation()`. |
-| `payout-conflict` | A refund that is not the open one was paid or is on its way, or LND reports a paid one as failed. Stop and compare LND's payments with the journal. The customer may be paid twice. Do not approve another refund before that is clear. If a former refund arrived and less is still owed than it paid, record only what is still owed with `recordPartialPayout()`. This closes the claim, and the surplus is a loss that the journal does not show. |
+| `payout-conflict` | A refund that is not the open one was paid or is on its way, or LND reports a paid one as failed. Stop and compare LND's payments with the journal. The customer may be paid twice. Do not approve another refund before that is clear. If a former refund arrived and less is still owed than it paid, use `recordPartialPayout()` with what is still owed, plus what was already recorded for this refund. This closes the claim, and the surplus is a loss that the journal does not show. |
 | `invalid-observation` | The answer does not fit the approval, for example because the refund invoice asked for another amount. Nothing is recorded, and the claim stays open for the operator. |
 
 Check the refund invoice with `checkLndFixtureRefundInvoice()` before `beginCompensation()`. It refuses another amount, a reusable (AMP) invoice, one that LND already knows, and one that expires in less than five minutes or more than 25 hours. Its answer holds the `payoutId` for the approval, and the `invoiceExpiresAt` and `closedChannels` that the reader needs. The journal does not store the last two, so save them and the invoice before `beginCompensation()`. If they are lost, see [what to set up](draft-0.5-lnd-regtest.md#what-an-operator-has-to-set-up).
@@ -149,14 +149,14 @@ LND cannot say for certain what a customer collected once a channel closed. Wait
 
 Both of the last two need a `receiptId`. It is the preimage of the refund, encoded with `lndFixturePaymentId()`. The reader returns it if LND knows it. Otherwise ask the customer for it, and check that its SHA-256 is the payment hash.
 
-Once a part is recorded, the operator's word counts, whatever LND says about this refund.
+Once this is recorded with `recordPartialPayout()`, the operator's word counts, whatever LND says about this refund. If the reader then shows a higher `collectedMsat` than `recordedMsat`, clear that up before you approve the rest.
 
 A refund that was recorded as failed or in part can turn out to be wrong. Record what is true:
 
 - **More or less arrived:** use `recordPartialPayout()` with a new `decisionId`, or `confirmed` if it was everything.
 - **Nothing arrived, although a part was recorded:** use `recordPartialPayout()` with the amount 0. The refund then counts as failed.
 
-This works only while no other refund of the claim is approved, because the amount of an approved refund is fixed. Otherwise the journal reports a conflict. If the other refund fails, the first one can be recorded again. A refund that was confirmed cannot be corrected, and neither can one whose rest was already paid. If less arrived than such a record says, the journal has no place for the difference, so note it and pay it by hand.
+This works only while no other refund of the claim is approved, because the amount of an approved refund is fixed. Otherwise the journal reports a conflict. If the other refund fails, the first one can be recorded again. A refund that was confirmed cannot be corrected, and neither can one of the order's own claim whose rest was already paid. If less arrived than such a record says, the journal has no place for the difference, so note it and pay it by hand.
 
 ### Open design limits
 
