@@ -3,7 +3,7 @@
 ## Draft 0.5.1 trial with real LND nodes
 
 - Run the LND adapter and the journal against three real LND v0.22.0-beta nodes on a private regtest network. The adapter never counted money that LND had not collected, even when a part was lost after the preimage was released, so it is unchanged. The script and the recorded answers are included, and CI replays them.
-- Add a reader that records the outcome of a refund. The trial showed three ways to a second refund: a success beside the reason of a failure, a failed payment that is sent again, and a paid one that was deleted from LND. The reader closes the first two and leaves the third to the operator.
+- Add a reader that records the outcome of a refund. The trial showed several ways to pay a customer twice or too little. The reader handles a success beside the reason of a failure, a success that lost a part, and a failed payment that is sent again. Two cases are left to the operator, because LND's answer does not show them: a refund that was deleted from LND, and one that was collected although LND reports a failure after a channel closed.
 - Report a refund that was paid beside another one as `payout-conflict`. The journal used to stop with a general error.
 - Document what LND's answers do not make obvious and what an operator has to set up. For example, a lookup shows the preimage of an unpaid invoice, and a node on the payment's way could take the money with it.
 

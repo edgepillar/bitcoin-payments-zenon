@@ -193,6 +193,10 @@ const invoiceFields = ['r_hash', 'value_msat', 'amt_paid_msat', 'state', 'preima
   'settle_date', 'is_keysend', 'is_amp'];
 const htlcFields = ['state', 'amt_msat', 'accept_time', 'resolve_time'];
 const paymentFields = ['payment_hash', 'value_msat', 'status', 'failure_reason', 'payment_preimage'];
+const reducePayment = (payment) => ({
+  ...pick(payment, paymentFields),
+  htlcs: payment.htlcs.map(({ status, route }) => ({ status, route: pick(route, ['total_amt_msat', 'total_fees_msat']) })),
+});
 const pick = (source, fields) => Object.fromEntries(fields.map((field) => {
   assert.notEqual(source[field], undefined, `LND reported no ${field}`);
   return [field, source[field]];
@@ -262,11 +266,20 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
     return {
       secret: refund,
       send: (fields) => send('provider', refundInvoice, fields),
+      sendParts: (parts) => parts.map(([path, amount]) =>
+        inBackground(sendPart(path, refund, refundInvoice, amount, amountMsat, 'provider'))),
+      /** What the customer's own node says about this refund. */
+      async askCustomer() {
+        const { state, htlcs } = await call('payer', 'GET', `/v1/invoice/${refund.hash}`);
+        const collected = htlcs.filter((htlc) => htlc.state === 'SETTLED').reduce((sum, htlc) => sum + Number(htlc.amt_msat), 0);
+        payout.customer = { state, collectedMsat: collected };
+        return payout.customer;
+      },
       async observe() {
+        now = Date.now();
         const answer = await track('provider', refund);
         if (!answer.payment && answer.message !== "payment isn't initiated") throw new Error(`Lookup failed: ${answer.message}`);
-        const payment = answer.payment ? pick(answer.payment, paymentFields) : null;
-        now = Date.now();
+        const payment = answer.payment ? reducePayment(answer.payment) : null;
         const { status } = createLndFixturePayoutObserver({
           journal,
           clock: () => now,
@@ -347,7 +360,8 @@ async function customerPayments() {
   await (await paid('excess', [750_000])).when('SETTLED');
   const claimant = await paid('above-double', [1_500_000]);
   await claimant.when('SETTLED');
-  await (await paid('after-quote-expiry', [500_000], { quoteLifetimeMs: 1 })).when('SETTLED');
+  const late = await paid('after-quote-expiry', [500_000], { quoteLifetimeMs: 1 });
+  await late.when('SETTLED');
 
   await Promise.all([
     (async () => {
@@ -384,7 +398,7 @@ async function customerPayments() {
     await until('LND reports the payment', async () => (await call('provider', 'GET', `/v1/invoice/${secret.hash}`)).state === 'SETTLED');
     settleDelayMs.push(Date.now() - paidAt);
   }
-  return { settleDelayMs, claimant };
+  return { settleDelayMs, claimant, late };
 }
 
 /** A credential that can only look up one invoice, and what it still reveals. */
@@ -492,9 +506,38 @@ async function refundSucceeds(order, first) {
   await second.observe();
 }
 
-/** Release the preimage while the payer is gone, then let the payer close the channel. */
-async function lostChannel() {
+/** Close a channel without its other side, as a node does after its peer has been gone for too long. */
+async function forceClose(from, to) {
+  const { channels } = await call(from, 'GET', '/v1/channels');
+  const point = channels.find((channel) => channel.remote_pubkey === nodes[to].key).channel_point.replace(':', '/');
+  const closing = new AbortController();
+  request(from, 'DELETE', `/v1/channels/${point}?force=true`, undefined, undefined, closing.signal).catch(() => {});
+  await until('the closing transaction is sent', async () => (await chain('getrawmempool')).length > 0);
+  closing.abort();
+  await mine(1);
+  say(`${from} closed its channel with ${to}`);
+}
+/** Mine blocks until `check` holds. Returns how many it took, with the one that closed the channel. */
+async function mineUntil(check) {
+  let blocks = 1;
+  for (; !await check(); blocks += 1) {
+    assert.ok(blocks < 20, 'No final state after 20 blocks');
+    await mine(1);
+    await sleep(1_500);
+  }
+  return blocks;
+}
+
+/**
+ * Release the preimage while the payer is gone, then let the payer close the channel. A refund of an older claim is on its
+ * way over the same channel and over the other one. The customer collects it while the provider is gone.
+ */
+async function lostChannel(claimant) {
   const orders = {};
+  const refund = await claimant.approveRefund({ hold: true });
+  refund.sendParts([[['payer'], 200_000], [['hop', 'payer'], 300_000]]);
+  await until('the refund arrives', async () => (await refund.askCustomer()).state === 'ACCEPTED');
+  await refund.observe();
   for (const [name, parts] of Object.entries({
     'part-lost': [[direct, 200_000], [viaHop, 300_000]],
     'part-lost-price-kept': [[direct, 100_000], [viaHop, 500_000]],
@@ -523,24 +566,33 @@ async function lostChannel() {
   await stop('provider');
 
   await startNode('payer');
-  const { channels } = await call('payer', 'GET', '/v1/channels');
-  const point = channels.find((channel) => channel.remote_pubkey === nodes.provider.key).channel_point.replace(':', '/');
-  const closing = new AbortController();
-  request('payer', 'DELETE', `/v1/channels/${point}?force=true`, undefined, undefined, closing.signal).catch(() => {});
-  await until('the closing transaction is sent', async () => (await chain('getrawmempool')).length > 0);
-  closing.abort();
-  await mine(1);
-  say('payer closed the channel');
+  await connect('payer', 'hop');
+  await settle(refund.secret, 'payer');
+  await until('one part of the refund is collected', async () => (await refund.askCustomer()).collectedMsat === 300_000);
+  await forceClose('payer', 'provider');
   await startNode('provider');
-  let blocks = 1;
-  const final = () => Object.keys(orders).every((name) => cases[name].observations.at(-1).invoice.state !== 'ACCEPTED');
-  for (await observeAll(); !final(); blocks += 1) {
-    assert.ok(blocks < 20, 'The payments did not reach a final state');
-    await mine(1);
-    await sleep(1_500);
+  await reconnect('provider', ['hop']);
+  const blocks = await mineUntil(async () => {
     await observeAll();
-  }
+    return Object.keys(orders).every((name) => cases[name].observations.at(-1).invoice.state !== 'ACCEPTED');
+  });
+  await mineUntil(async () => await refund.observe() !== 'payout-in-flight' && (await refund.askCustomer()).state !== 'ACCEPTED');
   return { orders, blocks };
+}
+
+/** The customer collects a refund, but the provider's node never learns the preimage, and its channel closes. */
+async function lostReceipt(claimant) {
+  const refund = await claimant.approveRefund({ hold: true });
+  inBackground(refund.send());
+  await until('the refund arrives', async () => (await refund.askCustomer()).state === 'ACCEPTED');
+  await refund.observe();
+  await stop('provider');
+  await settle(refund.secret, 'payer');
+  await until('the customer collects the refund', async () => (await refund.askCustomer()).state === 'SETTLED');
+  await stop('hop');
+  await startNode('provider');
+  await forceClose('provider', 'hop');
+  await mineUntil(async () => await refund.observe() !== 'payout-in-flight');
 }
 
 /** LND can delete canceled invoices. That must never hide money that it kept. */
@@ -564,17 +616,17 @@ async function cleanUp(orders) {
 
 try {
   await setUp();
-  const { settleDelayMs, claimant } = await customerPayments();
+  const { settleDelayMs, claimant, late } = await customerPayments();
   const failed = await refundFails(claimant);
   const credential = await lookupCredential();
   const refundResults = await refunds();
   await refundSucceeds(claimant, failed);
-  const { orders, blocks } = await lostChannel();
-  // What was kept of the payment that lost a part goes back over the channel that is left.
-  await reconnect('provider', ['hop']);
-  const kept = await orders['part-lost'].approveRefund();
+  const { orders, blocks } = await lostChannel(late);
+  // What was kept of a payment that lost a part goes back over the channel that is left.
+  const kept = await orders['part-lost-price-kept'].approveRefund();
   await kept.send();
   await kept.observe();
+  await lostReceipt(orders['part-lost']);
   const afterCleanUp = await cleanUp(orders);
   const { version } = await call('provider', 'GET', '/v1/getinfo');
   const { subversion } = await chain('getnetworkinfo');

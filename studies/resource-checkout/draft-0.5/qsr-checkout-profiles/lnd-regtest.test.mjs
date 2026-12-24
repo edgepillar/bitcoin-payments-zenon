@@ -69,9 +69,9 @@ const settled = {
     refunded: [['payout-unknown', 'payout-failed-invoice-open', 'payout-failed'], ['payout-in-flight', 'payout-confirmed']],
     owed: ['1500000', '1500000', '0'],
   },
-  'part-lost': { refunded: [['payout-confirmed']], owed: ['300000', '0'] },
-  'after-quote-expiry': { refunded: [], owed: ['500000'] },
-  'part-lost-price-kept': { refunded: [], owed: ['500000'] },
+  'part-lost': { refunded: [['payout-in-flight', 'payout-failed-invoice-open']], owed: ['300000', '300000'] },
+  'after-quote-expiry': { refunded: [['payout-in-flight', 'payout-partly-paid']], owed: ['500000', '500000'] },
+  'part-lost-price-kept': { refunded: [['payout-confirmed']], owed: ['500000', '0'] },
   'claimed-on-chain': { refunded: [], owed: ['500000'] },
 };
 
@@ -110,8 +110,8 @@ test('the record shows the traps that the page describes', () => {
   assert.deepEqual(released.filter((entry, index) => String(entry) !== String(released[index - 1])), [
     ['OPEN', false], ['ACCEPTED', false], ['ACCEPTED', true], ['PENDING_SETTLE', true], ['ACCEPTED', true], ['CANCELED', true],
   ]);
-  const lost = cases['all-lost'].observations.at(-1).invoice;
-  assert.deepEqual([lost.state, lost.preimage_released, lost.amt_paid_msat], ['CANCELED', true, '0']);
+  const allLost = cases['all-lost'].observations.at(-1).invoice;
+  assert.deepEqual([allLost.state, allLost.preimage_released, allLost.amt_paid_msat], ['CANCELED', true, '0']);
   // A returned payment stays in the total of a canceled invoice.
   assert.equal(cases['hold-canceled'].observations.at(-1).invoice.amt_paid_msat, '500000');
   // A refund that ran into its time limit can still succeed, and LND then adds the reason of a failure.
@@ -121,6 +121,10 @@ test('the record shows the traps that the page describes', () => {
   // The journal closed the claim of such a refund.
   const { payment, outcome } = cases['above-double'].payouts[1].observations.at(-1);
   assert.deepEqual([payment.status, payment.failure_reason, outcome], ['SUCCEEDED', 'FAILURE_REASON_TIMEOUT', 'payout-confirmed']);
+  // LND calls a refund a success although the customer collected only a part, and a failure although it collected all of it.
+  const [[partly], [lost]] = ['after-quote-expiry', 'part-lost'].map((name) => cases[name].payouts);
+  assert.deepEqual([partly.observations.at(-1).payment.status, partly.customer], ['SUCCEEDED', { state: 'CANCELED', collectedMsat: 300_000 }]);
+  assert.deepEqual([lost.observations.at(-1).payment.status, lost.customer], ['FAILED', { state: 'SETTLED', collectedMsat: 300_000 }]);
   // Deleting a paid refund makes it look like one that was never sent.
   assert.equal(refunds.paid.after.status, 'SUCCEEDED');
   assert.deepEqual(refunds.paid.afterDelete, refunds.paid.before);

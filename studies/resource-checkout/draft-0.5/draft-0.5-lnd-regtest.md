@@ -30,7 +30,7 @@ In four more cases the customer's node went away just before the provider releas
 | Everything lost | `CANCELED`, nothing kept | Closes the order |
 | Collected on the chain | `SETTLED` | Refunds, because the quote has expired by then |
 
-- **These cases end long after the quote.** It took four blocks in the recorded run, which is about 40 minutes on the real chain. If the answer came before the quote expired, the journal would deliver in the second and fourth case.
+- **These cases end long after the quote.** LND [waits for three to six blocks](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/lnwallet/confscale_prod.go#L8-L26) after a channel closes, depending on its size. That is half an hour or more on the real chain. If the answer came before the quote expired, the journal would deliver in the second and fourth case.
 - **Small lost parts go to the miners.** Such a part is too small for an own output in the closing transaction, so it becomes part of the fee. When everything is lost, the customer has paid 500 sats and gets neither the service nor a refund, because the provider received nothing.
 
 ## What LND's answers do not make obvious
@@ -57,28 +57,33 @@ The provider paid refund invoices of the customer.
 | Time limit reached while the customer's node held the payment | `IN_FLIGHT`, and a second attempt was refused |
 | The same payment, accepted by the customer later | `SUCCEEDED`, and moments later also `FAILURE_REASON_TIMEOUT` |
 | The same payment, rejected by the customer later | `FAILED` |
+| 500 sats sent in two parts, and the channel with 200 of them closed | `SUCCEEDED`, although the customer collected only 300 sats |
+| 300 sats collected by the customer while the provider's node was off, and the channel closed before it learned the preimage | `FAILED`, although the customer collected everything |
 
-Three of these rows can lead to a second refund:
+Most of these rows can mislead a program into paying twice or too little:
 
-- **A success with the reason of a failure.** A program that reads `failure_reason` would call a paid refund failed. The new reader goes by `status`, the amount and the preimage.
-- **A failure that is not final.** LND lets anyone send a failed payment again. The reader therefore opens the claim for another refund only one minute after the refund invoice has expired. Until then it reports `payout-failed-invoice-open`.
+- **A success with the reason of a failure.** A program that reads `failure_reason` would call a paid refund failed. The new reader goes by `status`, the collected parts and the preimage.
+- **A success that is not complete.** The amount of a payment is only what was asked for. The reader adds up the parts that succeeded and reports `payout-partly-paid` if something is missing.
+- **A failure that is not final.** Whoever controls the node can send a failed payment again. The reader therefore opens the claim for another refund only one minute after the refund invoice has expired. Until then it reports `payout-failed-invoice-open`.
+- **A failure that is wrong.** If a channel closes while a refund is on its way, the customer may have been paid although LND reports `FAILED`. This happens only with parts that are too small for an own output in the closing transaction. LND's answer does not show it, so the operator has to rule it out.
 - **A payment that LND has forgotten.** The reader reports `payout-unknown` and changes nothing. No program can tell a deleted refund from one that was never sent.
 
 If a refund turns out to be paid beside another one, the reader reports `payout-conflict`.
 
-Two claims from the trial went through the reader on the real nodes. The 1,500 sats were refunded in the second attempt, after the customer had canceled the first invoice. The second attempt ran into its time limit and still succeeded. The 300 sats that were kept after a part was lost went back over the other channel.
+Four claims from the trial went through the reader on the real nodes. The 1,500 sats were refunded in the second attempt, after the customer had canceled the first invoice. The second attempt ran into its time limit and still succeeded. A claim of 500 sats was refunded over the other channel. The other two are the last two rows of the table, and both claims stay open for the operator.
 
 ## What an operator has to set up
 
 1. **Create the invoice first and record the quote second.** Show the invoice to the customer only after both. If the process stops in between, an invoice is left that nobody knows, and it expires. In the other order an order can be left without an invoice, and it stays in `openInvoices` for good. If it is certain that no invoice was ever created, close such an order with `recordCanceledInvoice()`. A refused quote leaves an unused invoice too, so limit quote requests first.
 2. **Let the invoice expire before the quote.** The quote can end early because of the task deadline, so work out the invoice's expiry from the same deadline. The margin has to cover the difference between LND's clock and the journal's, and the time to collect and observe a payment that arrives last. It cannot cover a restart of LND. A payment that is delayed by one becomes a refund.
 3. **Never delete payments from LND, and look refunds up on the node that sent them.** Otherwise a paid refund looks like one that was never sent.
-4. **Do not let LND delete canceled invoices.** With `--gc-canceled-invoices-on-startup` or `--gc-canceled-invoices-on-the-fly` LND forgets unpaid invoices, so their orders can stay open in the journal. Invoices that had collected money were kept.
-5. **Check a refund invoice before you approve it.** Its amount has to be what is owed, its payment hash has to be the one in the payout ID, and LND must not know that hash yet. LND pays whatever the invoice asks for, and the journal cannot close a claim with another amount. Ask for a short expiry, because a failed refund waits for it.
-6. **Send a refund only while the node's channels are active.** Just after a restart LND marked a refund as failed at once, because its channel was not ready. Reconnecting can take minutes.
-7. **Give the observer a credential that can only look things up.** LND can create one for `uri:/lnrpc.Lightning/LookupInvoice`. A payment with it was refused, and so was the lookup of a refund, which needs `uri:/routerrpc.Router/TrackPaymentV2`. Treat the credential and every answer as secret, and remove `r_preimage` at once.
-8. **Go by LND's message when something is missing.** Only `unable to locate invoice`, `there are no existing invoices` and `payment isn't initiated` mean that. An unknown path also gives HTTP 404 with code 5. If an invoice that was created is missing, stop: the observer may ask the wrong node, or the node lost its data.
-9. **Keep observing after a channel closes.** Larger amounts can take until their time lock ends, which is hours or days.
+4. **Send a refund in one part, and check the channels before you accept a failure.** With `max_parts` set to 1 a refund cannot be paid in part. If a channel of the node closed since the refund was sent, do not go by `FAILED`. Ask the customer and decide by hand.
+5. **Do not let LND delete canceled invoices.** With `--gc-canceled-invoices-on-startup` or `--gc-canceled-invoices-on-the-fly` LND forgets unpaid invoices, so their orders can stay open in the journal. Invoices that had collected money were kept.
+6. **Check a refund invoice before you approve it.** Its amount has to be what is owed, its payment hash has to be the one in the payout ID, and LND must not know that hash yet. LND pays whatever the invoice asks for, and the journal cannot close a claim with another amount. Ask for a short expiry, because a failed refund waits for it.
+7. **Send a refund only while the node's channels are active.** In an earlier run, which is not part of the record, LND had just restarted and marked a refund as failed at once, because its channel was not ready. Reconnecting can take minutes.
+8. **Give the observer a credential that can only look things up.** LND can create one for `uri:/lnrpc.Lightning/LookupInvoice`. A payment with it was refused, and so was the lookup of a refund, which needs `uri:/routerrpc.Router/TrackPaymentV2`. Treat the credential and every answer as secret, and remove `r_preimage` at once.
+9. **Go by LND's message when something is missing.** Only `unable to locate invoice`, `there are no existing invoices` and `payment isn't initiated` mean that. An unknown path also gives HTTP 404 with code 5. If an invoice that was created is missing, stop: the observer may ask the wrong node, or the node lost its data.
+10. **Keep observing after a channel closes.** Larger amounts can take until their time lock ends, which is hours or days.
 
 ## Limits
 

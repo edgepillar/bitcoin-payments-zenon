@@ -48,10 +48,11 @@ function claim(t, name) {
   };
 }
 
+const part = (status, amount) => ({ status, route: { total_amt_msat: String(amount + 7), total_fees_msat: '7' } });
 function answer(preimage, status, fields = {}, envelope = {}) {
   const payment = {
     payment_hash: sha256(preimage), value_msat: String(amountMsat), status, failure_reason: 'FAILURE_REASON_NONE',
-    payment_preimage: status === 'SUCCEEDED' ? preimage : noPreimage, ...fields,
+    payment_preimage: status === 'SUCCEEDED' ? preimage : noPreimage, htlcs: [part(status, amountMsat)], ...fields,
   };
   return () => ({ network, issuer: receiver, payment, ...envelope });
 }
@@ -84,7 +85,9 @@ test('a refund that LND does not know stays open', (t) => {
   assert.equal(f.observe(approval, () => { throw new Error('refused'); }), 'unavailable');
   assert.equal(f.journal.readCompensation(orderId).payoutId, approval.payoutId);
   assert.throws(() => f.observe({ ...approval, payoutId: 'fixture-other-payout' }, () => null), /must name the payment hash/);
-  assert.throws(() => f.observe({ ...approval, invoiceExpiresAt: undefined }, () => null), /expiry of the refund invoice/);
+  for (const wrong of [undefined, '20000', 20, 11_500]) {
+    assert.throws(() => f.observe({ ...approval, invoiceExpiresAt: wrong }, () => null), /in milliseconds/);
+  }
   // Not even after the invoice expired, because a paid refund that was deleted from LND looks the same.
   f.time(invoiceClosedAt);
   assert.equal(f.observe(approval, () => null), 'payout-unknown');
@@ -114,6 +117,19 @@ test('an answer that does not fit the approved refund changes nothing', (t) => {
   assert.deepEqual([f.owed(), f.paid()], ['12000', '0']);
 });
 
+test('a refund that lost a part is not confirmed', (t) => {
+  const f = claim(t, 'partial');
+  const preimage = 'fb'.repeat(32);
+  const approval = f.approve(1, preimage);
+  const parts = (...htlcs) => f.observe(approval, answer(preimage, 'SUCCEEDED', { htlcs }));
+  assert.equal(parts(part('SUCCEEDED', 7_000), part('FAILED', 5_000)), 'payout-partly-paid');
+  assert.equal(parts(), 'payout-partly-paid');
+  // The routing fees did not reach the customer.
+  assert.equal(parts(part('SUCCEEDED', 11_995), part('FAILED', 5)), 'payout-partly-paid');
+  assert.deepEqual([f.owed(), f.paid(), f.journal.readCompensation(orderId).payoutReceiptId], ['12000', '0', null]);
+  assert.equal(parts(part('FAILED', 5_000), part('SUCCEEDED', 7_000), part('SUCCEEDED', 5_000)), 'payout-confirmed');
+});
+
 test('a failed refund opens the claim only when its invoice can no longer be paid', (t) => {
   const f = claim(t, 'failed');
   const [first, second] = ['fb'.repeat(32), 'fc'.repeat(32)];
@@ -123,7 +139,8 @@ test('a failed refund opens the claim only when its invoice can no longer be pai
     assert.equal(f.observe(refused, answer(first, 'FAILED')), 'payout-failed-invoice-open');
     assert.throws(() => f.approve(2, second), /conflicts with the original payout/);
   }
-  f.time(invoiceClosedAt);
+  // The answer is from before the invoice closed, although it is handled later.
+  assert.equal(f.observe(refused, () => { f.time(invoiceClosedAt); return answer(first, 'FAILED')(); }), 'payout-failed-invoice-open');
   for (const attempt of ['first', 'repeated']) assert.equal(f.observe(refused, answer(first, 'FAILED')), 'payout-failed', attempt);
   assert.equal(f.journal.readCompensation(orderId), null);
   // A refund that nobody approved is an error of the caller.
