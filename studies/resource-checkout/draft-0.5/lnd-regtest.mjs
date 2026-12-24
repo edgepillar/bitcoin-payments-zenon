@@ -25,6 +25,8 @@ const processes = new Map();
 const isRunning = (child) => child.exitCode === null && child.signalCode === null;
 const say = (...words) => console.log(`${((Date.now() - started) / 1_000).toFixed(1).padStart(6)}s`, ...words);
 
+/** An answer that can change while a program starts or a payment is under way. Any other error ends the run. */
+class NotReady extends Error {}
 async function until(label, check, limitMs = 90_000) {
   const end = Date.now() + limitMs;
   let last;
@@ -33,7 +35,10 @@ async function until(label, check, limitMs = 90_000) {
     try {
       const value = await check();
       if (value) return value;
-    } catch (error) { last = error; }
+    } catch (error) {
+      if (!(error instanceof NotReady || error.message === 'fetch failed')) throw error;
+      last = error;
+    }
     await sleep(100);
   }
   throw new Error(`Timed out: ${label}`, { cause: last });
@@ -61,7 +66,9 @@ async function stop(name) {
   const child = processes.get(name);
   assert.ok(isRunning(child), `${name} is not running`);
   child.kill('SIGINT');
+  const limit = setTimeout(() => child.kill('SIGKILL'), 60_000);
   await child.exited;
+  clearTimeout(limit);
   processes.delete(name);
 }
 
@@ -74,7 +81,7 @@ async function chain(method, params = [], wallet = '') {
     body: JSON.stringify({ id: 1, method, params }),
   });
   const { result, error } = await response.json();
-  if (error) throw new Error(`${method}: ${error.message}`);
+  if (error) throw new NotReady(`${method}: ${error.message}`);
   return result;
 }
 // Only the first block pays the wallet. It would otherwise write to the disk for every block, which takes a minute.
@@ -109,7 +116,7 @@ async function request(name, method, path, body, macaroon = readFileSync(macaroo
 async function call(...args) {
   const response = await request(...args);
   const body = await response.json();
-  if (!response.ok) throw new Error(`${args.slice(0, 3).join(' ')}: ${response.status} ${body.message}`);
+  if (!response.ok) throw new NotReady(`${args.slice(0, 3).join(' ')}: ${response.status} ${body.message}`);
   return body;
 }
 // Payment calls answer with a stream. An open payment never ends it, so `first` takes one message and leaves.
@@ -148,17 +155,34 @@ const send = (name, invoice, fields = {}) => payments(name, 'POST', '/v2/router/
 });
 const track = (name, { hash }) => payments(name, 'GET', trackPath(hash), undefined, { first: true });
 
-// Send one part over a fixed path. `total` is what the payer promises for all parts together.
-async function sendPart(path, secret, invoice, amount, total) {
-  const { channels } = await call('payer', 'GET', '/v1/channels');
-  const { route } = await call('payer', 'POST', '/v2/router/route', {
-    amt_msat: String(amount), final_cltv_delta: 24, payment_addr: invoice.payment_addr,
+/** Start a payment that is awaited later. A run that fails before that must still stop every program. */
+function inBackground(promise) {
+  promise.catch(() => {});
+  return promise;
+}
+
+// Send one part over a fixed path. `total` is what the payer promises for all parts together. Without an invoice the
+// payment carries its own preimage.
+async function sendPart(path, secret, invoice, amount, total, from = 'payer') {
+  const { channels } = await call(from, 'GET', '/v1/channels');
+  const { route } = await call(from, 'POST', '/v2/router/route', {
+    amt_msat: String(amount), final_cltv_delta: 24, ...invoice && { payment_addr: invoice.payment_addr },
     outgoing_chan_id: channels.find((channel) => channel.remote_pubkey === nodes[path[0]].key).chan_id,
     hop_pubkeys: path.map((name) => b64(nodes[name].key)),
   });
-  route.hops.at(-1).mpp_record = { payment_addr: invoice.payment_addr, total_amt_msat: String(total) };
-  const result = await call('payer', 'POST', '/v2/router/route/send', { payment_hash: b64(secret.hash), route });
+  if (invoice) route.hops.at(-1).mpp_record = { payment_addr: invoice.payment_addr, total_amt_msat: String(total) };
+  else route.hops.at(-1).custom_records = { 5482373484: b64(secret.preimage) };
+  const result = await call(from, 'POST', '/v2/router/route/send', { payment_hash: b64(secret.hash), route });
   return result.failure?.code ?? result.status;
+}
+const connect = (from, to) => call(from, 'POST', '/v1/peers', {
+  addr: { pubkey: nodes[to].key, host: `127.0.0.1:${nodes[to].peer}` }, perm: true,
+}).catch((error) => { if (!error.message.includes('already connected')) throw error; });
+/** A node that has just started fails a payment for good while its channel is not active, and it can be slow to reconnect. */
+async function reconnect(name, others) {
+  for (const other of others) await connect(name, other);
+  await until(`the channels of ${name} are active`, async () =>
+    (await call(name, 'GET', '/v1/channels')).channels.filter((channel) => channel.active).length === others.length);
 }
 const direct = ['provider'];
 const viaHop = ['hop', 'provider'];
@@ -195,8 +219,8 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
     const response = await request('provider', 'GET', `/v1/invoice/${secret.hash}`);
     const body = await response.json();
     now = Date.now();
-    // Only this answer means that LND has no such invoice. A refused credential, for example, is HTTP 500 with code 2.
-    const missing = response.status === 404 && body.code === 5;
+    // Status and code alone are not enough, because LND also answers an unknown path with HTTP 404 and code 5.
+    const missing = response.status === 404 && ['unable to locate invoice', 'there are no existing invoices'].includes(body.message);
     if (!missing && !response.ok) throw new Error(`Lookup failed: ${response.status} ${body.message}`);
     const invoice = missing ? null
       : { ...pick(body, invoiceFields), htlcs: body.htlcs.map((htlc) => pick(htlc, htlcFields)) };
@@ -219,10 +243,13 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
   }
 
   /** Approve one refund to a new invoice of the customer, and return how to send and observe it. */
-  async function approveRefund(terms) {
+  async function approveRefund(terms = {}) {
     const { liability: reason, paidMsat: amountMsat, paymentId } = journal.readOrder(orderId);
     const refund = newSecret();
-    const refundInvoice = await addInvoice('payer', refund, { ...terms, amount: amountMsat });
+    const { expiry = 600 } = terms;
+    const refundInvoice = await addInvoice('payer', refund, { ...terms, expiry, amount: amountMsat });
+    // LND's creation time has whole seconds, so the invoice was added in the second before this moment.
+    const invoiceExpiresAt = Date.now() + 1_000 * expiry;
     record.payouts ??= [];
     const number = record.payouts.length + 1;
     const approval = {
@@ -230,25 +257,29 @@ async function openCase(name, { quoteLifetimeMs = 600_000, invoice: terms, witho
       approvalId: `fixture-approval-${number}`, destination: `fixture-refund-invoice-${number}`, payoutId: lndFixturePaymentId(refund.hash),
     };
     assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
-    const payout = { paymentHash: refund.hash, amountMsat, reason, observations: [] };
+    const payout = { paymentHash: refund.hash, amountMsat, reason, invoiceExpiresAt, observations: [] };
     record.payouts.push(payout);
     return {
       secret: refund,
       send: (fields) => send('provider', refundInvoice, fields),
       async observe() {
         const answer = await track('provider', refund);
-        if (!answer.payment && !(answer.http === 404 && answer.code === 5)) throw new Error(`Lookup failed: ${answer.message}`);
+        if (!answer.payment && answer.message !== "payment isn't initiated") throw new Error(`Lookup failed: ${answer.message}`);
         const payment = answer.payment ? pick(answer.payment, paymentFields) : null;
+        now = Date.now();
         const { status } = createLndFixturePayoutObserver({
           journal,
+          clock: () => now,
           readFixtureLookup(lookup) {
             assert.deepEqual(lookup, { method: 'GET', path: trackPath(refund.hash) });
             return payment && { network: fixtureProfile.network, issuer: fixtureProfile.receiver, payment };
           },
-        }).observePayout(approval);
-        payout.observations.push({ payment, outcome: status });
+        }).observePayout({ ...approval, invoiceExpiresAt });
+        const last = payout.observations.at(-1);
+        if (last?.outcome === status && last.payment?.failure_reason === payment?.failure_reason) return status;
+        payout.observations.push({ at: now, payment, outcome: status });
         say(`${name} refund ${number}`.padEnd(35), (payment ? `${payment.status} ${payment.failure_reason}` : 'no payment').padEnd(42), status);
-        return payment;
+        return status;
       },
     };
   }
@@ -276,7 +307,7 @@ async function setUp() {
   }
   await mine(1);
   for (const [from, to] of [['payer', 'provider'], ['payer', 'hop'], ['hop', 'provider']]) {
-    await call(from, 'POST', '/v1/peers', { addr: { pubkey: nodes[to].key, host: `127.0.0.1:${nodes[to].peer}` }, perm: true });
+    await connect(from, to);
     await until('a channel opens', () => call(from, 'POST', '/v1/channels', {
       node_pubkey: b64(nodes[to].key), local_funding_amount: '2000000', push_sat: '800000', min_confs: 1,
     }));
@@ -298,7 +329,19 @@ async function customerPayments() {
     return order;
   };
   await (await openCase('no-invoice', { withoutInvoice: true })).observe();
-  await (await paid('exact', [500_000])).when('SETTLED');
+  const exact = await paid('exact', [500_000]);
+  await exact.when('SETTLED');
+  // Somebody else pays the same invoice again. The observer no longer looks at it.
+  const again = async (send) => {
+    const result = await send();
+    await sleep(3_000);
+    return { result, ...pick(await call('provider', 'GET', `/v1/invoice/${exact.secret.hash}`), ['state', 'amt_paid_msat']) };
+  };
+  cases.exact.paidAgain = {
+    ordinary: await again(() => sendPart(direct, exact.secret, exact.invoice, price, price, 'hop')),
+    // Whoever has the preimage can send it along, as in a payment without an invoice. LND was not told to accept those.
+    withPreimage: await again(() => sendPart(direct, exact.secret, null, price, null, 'hop')),
+  };
   await (await paid('two-parts', [200_000, 300_000])).when('SETTLED');
   await (await paid('below-price', [499_999])).observe();
   await (await paid('excess', [750_000])).when('SETTLED');
@@ -317,14 +360,14 @@ async function customerPayments() {
     })(),
     (async () => {
       const order = await openCase('one-part-missing', { invoice: { expiry: 30 } });
-      const part = sendPart(direct, order.secret, order.invoice, 200_000, price);
+      const part = inBackground(sendPart(direct, order.secret, order.invoice, 200_000, price));
       await until('the part arrives', async () => (await order.observe()).invoice.htlcs.length === 1);
       await order.when('CANCELED');
       cases['one-part-missing'].payer = [await part];
     })(),
     (async () => {
       const order = await openCase('hold-canceled', { invoice: { hold: true } });
-      const payment = send('payer', order.invoice);
+      const payment = inBackground(send('payer', order.invoice));
       await order.when('ACCEPTED');
       await cancel(order.secret);
       await order.when('CANCELED');
@@ -353,10 +396,15 @@ async function lookupCredential() {
   const invoice = await addInvoice('provider', secret);
   const lookup = await request('provider', 'GET', `/v1/invoice/${secret.hash}`, undefined, macaroon);
   const refused = await request('provider', 'POST', '/v2/router/send', { payment_request: invoice.payment_request, timeout_seconds: 5 }, macaroon);
-  const { error = {}, ...rest } = await refused.json();
+  const answer = async (response) => {
+    const { error, ...rest } = await response.json();
+    const { code, message } = error ?? rest;
+    return { http: response.status, code, message };
+  };
   return {
     lookup: lookup.status, showsPreimageOfUnpaidInvoice: (await lookup.json()).r_preimage === b64(secret.preimage),
-    payment: { http: refused.status, code: error.code ?? rest.code, message: error.message ?? rest.message },
+    payment: await answer(refused), refundLookup: await answer(await request('provider', 'GET', trackPath(secret.hash), undefined, macaroon)),
+    unknownPath: await answer(await request('provider', 'GET', `/v1/invoices/${secret.hash}`)),
   };
 }
 
@@ -380,7 +428,11 @@ async function refunds() {
   await cancel(refused.secret, 'payer');
   await sleep(2_500);
   await Promise.all([
-    steps('paid', paid, ['before'], ['send', again(paid)], ['after'], ['sendAgain', again(paid)]),
+    steps('paid', paid, ['before'], ['send', again(paid)], ['after'], ['sendAgain', again(paid)],
+      ['afterDelete', async () => {
+        await call('provider', 'DELETE', `/v1/payment?payment_hash=${encodeURIComponent(trackPath(paid.secret.hash).split('/').at(-1))}`);
+        return track('provider', paid.secret);
+      }]),
     steps('invoice-expired', expired, ['send', again(expired)], ['after']),
     steps('invoice-canceled', refused, ['send', again(refused)], ['after']),
     // The first attempt may use no existing channel. The second one is what an operator must never do.
@@ -388,7 +440,7 @@ async function refunds() {
       ['sendAgain', again(retried)], ['afterSecond']),
     ...['settle', 'cancel'].map(async (end) => {
       const held = await make({ hold: true });
-      const payment = send('provider', held.invoice, { timeout_seconds: 2 });
+      const payment = inBackground(send('provider', held.invoice, { timeout_seconds: 2 }));
       await until('the refund is held', async () => (await call('payer', 'GET', `/v1/invoice/${held.secret.hash}`)).state === 'ACCEPTED');
       await sleep(4_000);
       await steps(`timeout-then-${end}`, held, ['afterTimeout'], ['sendAgain', again(held)],
@@ -405,8 +457,7 @@ async function refunds() {
   await stop('provider');
   await interrupted;
   await startNode('provider');
-  await until('both channels of the payer are active', async () =>
-    (await call('payer', 'GET', '/v1/channels')).channels.filter((channel) => channel.active).length === 2);
+  await reconnect('provider', ['payer', 'hop']);
   await steps('provider-restarted', open, ['afterRestart'], ['sendAgain', again(open)], ['later', async () => {
     await settle(open.secret, 'payer');
     return until('the refund ends', async () => {
@@ -417,15 +468,21 @@ async function refunds() {
   return out;
 }
 
-/** Refund a claim. The first refund fails for good. The second one runs into its time limit and still succeeds. */
-async function refundClaim(order) {
-  const first = await order.approveRefund();
+/** The first refund of a claim fails, because the customer canceled its invoice. */
+async function refundFails(order) {
+  const first = await order.approveRefund({ expiry: 5 });
   await first.observe();
   await cancel(first.secret, 'payer');
   await first.send();
   await first.observe();
+  return first;
+}
+
+/** Once its invoice can no longer be paid, a second refund starts. It runs into its time limit and still succeeds. */
+async function refundSucceeds(order, first) {
+  await until('the failed refund is closed', async () => (await first.observe()) === 'payout-failed');
   const second = await order.approveRefund({ hold: true });
-  const payment = second.send({ timeout_seconds: 2 });
+  const payment = inBackground(second.send({ timeout_seconds: 2 }));
   await until('the refund is held', async () => (await call('payer', 'GET', `/v1/invoice/${second.secret.hash}`)).state === 'ACCEPTED');
   await sleep(4_000);
   await second.observe();
@@ -444,7 +501,8 @@ async function lostChannel() {
     'all-lost': [[direct, 250_000], [direct, 250_000]], // Too small for an own output in the closing transaction.
     'claimed-on-chain': [[direct, 500_000]],
   })) {
-    const order = await openCase(name, { invoice: { hold: true } });
+    // On the real chain the blocks take far longer than a quote. So the quotes end first here as well.
+    const order = await openCase(name, { quoteLifetimeMs: 10_000, invoice: { hold: true } });
     const total = parts.reduce((sum, [, amount]) => sum + amount, 0);
     for (const [path, amount] of parts) sendPart(path, order.secret, order.invoice, amount, total).catch(() => {}); // The payer stops.
     await order.when('ACCEPTED');
@@ -507,11 +565,13 @@ async function cleanUp(orders) {
 try {
   await setUp();
   const { settleDelayMs, claimant } = await customerPayments();
-  await refundClaim(claimant);
+  const failed = await refundFails(claimant);
   const credential = await lookupCredential();
   const refundResults = await refunds();
+  await refundSucceeds(claimant, failed);
   const { orders, blocks } = await lostChannel();
   // What was kept of the payment that lost a part goes back over the channel that is left.
+  await reconnect('provider', ['hop']);
   const kept = await orders['part-lost'].approveRefund();
   await kept.send();
   await kept.observe();

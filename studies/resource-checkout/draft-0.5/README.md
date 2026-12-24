@@ -118,7 +118,19 @@ After a crash during a write, open the journal once before reading a report. The
 
 A refund can fail, for example without a route or when its invoice expired. `observeCompensation()` with the state `failed` closes that payout and opens the claim for one new approval. The failed payout and its approval cannot be used again.
 
-Record a failure only when the payout can never succeed. LND reports `FAILED` only when [no HTLC is in flight and none was settled](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L206-L230). If a process stopped before it sent the payout, LND does not know the payment. Then wait until the refund invoice has expired, because a request that is still on its way could otherwise pay it. Go by the `status` of a payment and never by its `failure_reason`. A refund that ran into its time limit can still succeed, and then [LND shows both](draft-0.5-lnd-regtest.md#refunds). The [refund reader](qsr-checkout-profiles/lnd-payout.mjs) follows these rules. If LND does not know the payment, it reports `payout-unknown` and changes nothing, because only the operator can tell that the refund was never sent. LND [allows a failed payment to be tried again](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L75-L77), so the operator must not do that. If a failed payout is confirmed after all, it closes the claim, unless another one was already approved.
+Record a failure only when the payout can never succeed. The [refund reader](qsr-checkout-profiles/lnd-payout.mjs) asks LND and follows these rules:
+
+| Answer of the reader | Meaning and next step |
+| --- | --- |
+| `payout-confirmed` | LND paid the approved amount, and the preimage fits. The claim is closed. |
+| `payout-in-flight` | Wait. Only the `status` of the payment counts, never its `failure_reason`. A refund that ran into its time limit can still succeed, and then [LND shows both](draft-0.5-lnd-regtest.md#refunds). |
+| `payout-failed-invoice-open` | LND reports `FAILED`, so [no HTLC is in flight and none was settled](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L206-L230). But LND [allows a failed payment to be tried again](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L75-L77). Never do that. No other refund can be approved until one minute after the invoice has expired. |
+| `payout-failed` | The failure is recorded, and the claim is open for one new approval. |
+| `payout-unknown` | LND does not know the payment. A request can still be on its way, or the payment was deleted from LND, which must never happen. Only if it is certain that the refund was never sent, wait until its invoice has expired and record the failure with `observeCompensation()`. |
+| `payout-conflict` | A refund that is not the open one was paid or is on its way, or LND reports a paid one as failed. Stop and compare LND's payments with the journal. The customer may be paid twice. |
+| `invalid-observation` | The answer does not fit the approval, for example because the refund invoice asked for another amount. Nothing is recorded, and the claim stays open for the operator. |
+
+If a failed payout is confirmed after all, it closes the claim, unless another one was already approved.
 
 ### Open design limits
 
@@ -126,7 +138,7 @@ These behaviors are known. Each needs a decision before a funded trial.
 
 - Quotes need no payment or proof of control. An unpaid quote can fill a reservation slot, or block the same beneficiary's quote for the same incoming send, until it expires. A gateway must limit quote requests.
 - An excess of any size stays an open claim, even when it is too small to pay out.
-- The observer stops reading an invoice once its settlement is recorded. It does not notice a duplicate payment that is collected later.
+- The observer stops reading an invoice once its settlement is recorded. It does not notice a second payment that is collected later. LND v0.22 refuses an ordinary one, but [collects one that carries the preimage](draft-0.5-lnd-regtest.md#what-lnds-answers-do-not-make-obvious).
 - Lateness follows the first verified observation. An observer outage can make a Fuse that landed on time refundable.
 - The journal does not record that a delivery is final. The operator has to check each Fuse again at 30 momentums. A single observer that skips this can cancel a moved Fuse too early. The contract rejects that, and the cancellation has to be closed and started again.
 - A Fuse that the account chain includes but the contract rejects stays unresolved, because its refund still has to be received. The released [contract](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/embedded/implementation/plasma.go#L47-L50) rechecks a Fuse only for what the [node checks on the send](https://github.com/zenon-network/go-zenon/blob/e8986a63f164259053e0342ceaf9a68cb85d649e/vm/vm.go#L138-L142), so a valid Fuse should not fail there.
@@ -160,7 +172,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Exposure | Five cases with SQLite disabled cover verified duration, unresolved lower bounds, journal release, invalid traces and CLI refusal. |
 | LND lookup | Seven cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen, first observation at expiry, unpaid, pending and canceled invoices, pending duplicates, and canceled invoices that kept part or all of the price. |
 | Recorded LND answers | Fifteen cases replay what real LND nodes answered in the [regtest trial](draft-0.5-lnd-regtest.md): paid, split, late, excess, unpaid and canceled invoices, payments that lost a part after the preimage was released, and the refunds of two claims. |
-| LND refunds | Four cases cover paid, failed, unknown and unfinished refunds, a success beside the reason of a failure, answers that do not fit the approval, and a failed refund that was paid after all. |
+| LND refunds | Five cases cover paid, failed, unknown and unfinished refunds, a success beside the reason of a failure, a failed refund whose invoice can still be paid, answers that do not fit the approval, and refunds that were paid after a recorded failure or beside another one. |
 | Lightning checkout accounting | Fifteen cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, approved time conflicts, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities, failed payouts and SQLite upgrades from v12 and v18. |
 | Zenon Plasma controls | Nine cases cover price ceilings and recovery, task price rounding and lot limits, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Journal guards | Eight cases cover quote admission and its limits, required readers, blocks that are replaced before signing, single-use signing grants and payloads, reclaim eligibility, return identity reuse, a process that another version overtakes, and observer agreement. |
@@ -170,7 +182,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 105 Node cases on pushes and pull requests. A last step compares the number of passed cases with the [recorded count](evidence.json) and refuses a test file without any test, so a suite cannot drop out unnoticed. Every run also explores 64 random histories on new seeds. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 106 Node cases on pushes and pull requests. A last step compares the number of passed cases with the [recorded count](evidence.json) and refuses a test file without any test, so a suite cannot drop out unnoticed. Every run also explores 64 random histories on new seeds. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

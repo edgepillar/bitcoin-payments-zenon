@@ -2,10 +2,10 @@
 
 ## Draft 0.5.1 trial with real LND nodes
 
-- Run the LND adapter and the journal against three real LND v0.22.0-beta nodes on a private regtest network. Every answer was handled correctly, including payments that lost a part after the preimage was released, so the adapter is unchanged. The script and the recorded answers are included, and CI replays them.
-- Document what LND's answers do not make obvious. By default a released payment looks like one that can still be canceled. A lookup shows the preimage of an unpaid invoice. A refund that succeeded can still carry the reason of a failure.
-- List what an operator has to set up, such as the order of invoice and quote.
-- Add a reader that records the outcome of a refund. It goes by LND's status, the amount and the preimage. A program that read the reason of the failure instead could have paid a refund twice.
+- Run the LND adapter and the journal against three real LND v0.22.0-beta nodes on a private regtest network. The adapter never counted money that LND had not collected, even when a part was lost after the preimage was released, so it is unchanged. The script and the recorded answers are included, and CI replays them.
+- Add a reader that records the outcome of a refund. The trial showed three ways to a second refund: a success beside the reason of a failure, a failed payment that is sent again, and a paid one that was deleted from LND. The reader closes the first two and leaves the third to the operator.
+- Report a refund that was paid beside another one as `payout-conflict`. The journal used to stop with a general error.
+- Document what LND's answers do not make obvious and what an operator has to set up. For example, a lookup shows the preimage of an unpaid invoice, and a node on the payment's way could take the money with it.
 
 ## Draft 0.5.1 mainnet usage
 

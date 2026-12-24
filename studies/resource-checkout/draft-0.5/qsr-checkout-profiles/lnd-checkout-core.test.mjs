@@ -377,7 +377,10 @@ test('a payout that failed for good opens its claim for one new approval', (t) =
   const observed = (intent, state, fields) => f.journal.observeCompensation(intent.orderId, { ...intent, state, ...fields });
   const second = { ...first, approvalId: 'fixture-second-approval', payoutId: 'fixture-second-payout', destination: 'fixture-second-invoice' };
   assert.equal(f.journal.beginCompensation(first).executionAuthorized, true);
-  for (const [state, fields] of [['in-flight'], ['failed', { amountMsat: 11_999 }], ['failed', { payoutId: second.payoutId }]]) {
+  const { destination: otherDestination, payoutId: otherPayout } = second;
+  for (const [state, fields] of [
+    ['in-flight'], ['failed', { amountMsat: 11_999 }], ['failed', { payoutId: otherPayout }], ['failed', { destination: otherDestination }],
+  ]) {
     assert.deepEqual([observed(first, state, fields).payoutId, f.journal.readCompensation(orderId).payoutId], [first.payoutId, first.payoutId]);
   }
   assert.throws(() => f.journal.beginCompensation(second), /conflicts with the original payout/);

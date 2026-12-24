@@ -6,16 +6,16 @@
  "date": "2026-12-24",
  "priceMsat": 500000,
  "settleDelayMs": [
-  422,
-  428,
-  529,
-  424,
-  629,
-  848,
-  524,
-  622,
+  314,
+  419,
+  209,
+  312,
+  313,
+  314,
+  309,
   417,
-  526
+  421,
+  416
  ],
  "credential": {
   "lookup": 200,
@@ -24,9 +24,19 @@
    "http": 500,
    "code": 2,
    "message": "permission denied"
+  },
+  "refundLookup": {
+   "http": 500,
+   "code": 2,
+   "message": "permission denied"
+  },
+  "unknownPath": {
+   "http": 404,
+   "code": 5,
+   "message": "Not Found"
   }
  },
- "blocksUntilFinal": 6,
+ "blocksUntilFinal": 4,
  "afterCleanUp": {
   "unpaid": {
    "http": 404,
@@ -91,6 +101,11 @@
     "http": 409,
     "code": 6,
     "message": "invoice is already paid"
+   },
+   "afterDelete": {
+    "http": 404,
+    "code": 5,
+    "message": "payment isn't initiated"
    }
   },
   "invoice-expired": {
@@ -158,7 +173,7 @@
    "after": {
     "http": 200,
     "status": "FAILED",
-    "failureReason": "FAILURE_REASON_INCORRECT_PAYMENT_DETAILS"
+    "failureReason": "FAILURE_REASON_TIMEOUT"
    },
    "later": {
     "http": 200,
@@ -185,7 +200,7 @@
    "after": {
     "http": 200,
     "status": "SUCCEEDED",
-    "failureReason": "FAILURE_REASON_NONE"
+    "failureReason": "FAILURE_REASON_TIMEOUT"
    },
    "later": {
     "http": 200,
@@ -213,12 +228,12 @@
  },
  "cases": {
   "no-invoice": {
-   "paymentHash": "6ed9d8325fc5163f5f8150ebffd33cb837339d460f34dc201e4b71accccd73c6",
+   "paymentHash": "a6c4720be4435676fc62bae31008c798fbf9267b8cb7281168c28d68fda3eeb3",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129969742,
+   "createdAt": 1798131364839,
    "observations": [
     {
-     "at": 1798129969765,
+     "at": 1798131364856,
      "invoice": null,
      "outcome": {
       "status": "unobserved"
@@ -227,19 +242,19 @@
    ]
   },
   "exact": {
-   "paymentHash": "966b9cba529201d9bcd84896ea20070c53e4f7e98c0d7d6f6771dad53dc38ca0",
+   "paymentHash": "e76ac637586f4aaf40eb3c4f2a30f3e82ecdcdf0d1a4df2b1acafb2071dcf89f",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129969846,
+   "createdAt": 1798131364894,
    "observations": [
     {
-     "at": 1798129969856,
+     "at": 1798131364900,
      "invoice": {
-      "r_hash": "lmuculKSAdm82EiW6iAHDFPk9+mMDX1vZ3Ha1T3DjKA=",
+      "r_hash": "52rGN1hvSq9A6zxPKjDz6C7NzfDRpN8rGsr7IHHc+J8=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129969",
+      "creation_date": "1798131364",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -252,14 +267,14 @@
      }
     },
     {
-     "at": 1798129970992,
+     "at": 1798131365593,
      "invoice": {
-      "r_hash": "lmuculKSAdm82EiW6iAHDFPk9+mMDX1vZ3Ha1T3DjKA=",
+      "r_hash": "52rGN1hvSq9A6zxPKjDz6C7NzfDRpN8rGsr7IHHc+J8=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798129969",
+      "creation_date": "1798131364",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -268,7 +283,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798129970",
+        "accept_time": "1798131365",
         "resolve_time": "0"
        }
       ]
@@ -279,24 +294,24 @@
      }
     },
     {
-     "at": 1798129971413,
+     "at": 1798131365801,
      "invoice": {
-      "r_hash": "lmuculKSAdm82EiW6iAHDFPk9+mMDX1vZ3Ha1T3DjKA=",
+      "r_hash": "52rGN1hvSq9A6zxPKjDz6C7NzfDRpN8rGsr7IHHc+J8=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "SETTLED",
       "preimage_released": true,
-      "creation_date": "1798129969",
+      "creation_date": "1798131364",
       "expiry": "600",
-      "settle_date": "1798129971",
+      "settle_date": "1798131365",
       "is_keysend": false,
       "is_amp": false,
       "htlcs": [
        {
         "state": "SETTLED",
         "amt_msat": "500000",
-        "accept_time": "1798129970",
-        "resolve_time": "1798129971"
+        "accept_time": "1798131365",
+        "resolve_time": "1798131365"
        }
       ]
      },
@@ -308,22 +323,34 @@
    ],
    "payer": [
     "SUCCEEDED"
-   ]
+   ],
+   "paidAgain": {
+    "ordinary": {
+     "result": "INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS",
+     "state": "SETTLED",
+     "amt_paid_msat": "500000"
+    },
+    "withPreimage": {
+     "result": "SUCCEEDED",
+     "state": "SETTLED",
+     "amt_paid_msat": "1000000"
+    }
+   }
   },
   "two-parts": {
-   "paymentHash": "ef793799e3767d30170d85c99e8d0f0797c7651539ac889c034c1291c781eb4b",
+   "paymentHash": "bf01d711d2f6d67011b2e0818265c6b015c3999ffc5e4d6ee4c2e2e45a70a970",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129971517,
+   "createdAt": 1798131373660,
    "observations": [
     {
-     "at": 1798129971569,
+     "at": 1798131373670,
      "invoice": {
-      "r_hash": "73k3meN2fTAXDYXJno0PB5fHZRU5rIicA0wSkceB60s=",
+      "r_hash": "vwHXEdL21nARsuCBgmXGsBXDmZ/8Xk1u5MLi5FpwqXA=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129971",
+      "creation_date": "1798131373",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -336,14 +363,14 @@
      }
     },
     {
-     "at": 1798129973799,
+     "at": 1798131376287,
      "invoice": {
-      "r_hash": "73k3meN2fTAXDYXJno0PB5fHZRU5rIicA0wSkceB60s=",
+      "r_hash": "vwHXEdL21nARsuCBgmXGsBXDmZ/8Xk1u5MLi5FpwqXA=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798129971",
+      "creation_date": "1798131373",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -351,14 +378,14 @@
       "htlcs": [
        {
         "state": "ACCEPTED",
-        "amt_msat": "300000",
-        "accept_time": "1798129973",
+        "amt_msat": "200000",
+        "accept_time": "1798131374",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
-        "amt_msat": "200000",
-        "accept_time": "1798129972",
+        "amt_msat": "300000",
+        "accept_time": "1798131375",
         "resolve_time": "0"
        }
       ]
@@ -369,30 +396,30 @@
      }
     },
     {
-     "at": 1798129974242,
+     "at": 1798131376513,
      "invoice": {
-      "r_hash": "73k3meN2fTAXDYXJno0PB5fHZRU5rIicA0wSkceB60s=",
+      "r_hash": "vwHXEdL21nARsuCBgmXGsBXDmZ/8Xk1u5MLi5FpwqXA=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798129971",
+      "creation_date": "1798131373",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
       "is_amp": false,
       "htlcs": [
+       {
+        "state": "ACCEPTED",
+        "amt_msat": "200000",
+        "accept_time": "1798131374",
+        "resolve_time": "0"
+       },
        {
         "state": "SETTLED",
         "amt_msat": "300000",
-        "accept_time": "1798129973",
-        "resolve_time": "1798129974"
-       },
-       {
-        "state": "ACCEPTED",
-        "amt_msat": "200000",
-        "accept_time": "1798129972",
-        "resolve_time": "0"
+        "accept_time": "1798131375",
+        "resolve_time": "1798131376"
        }
       ]
      },
@@ -402,30 +429,30 @@
      }
     },
     {
-     "at": 1798129974805,
+     "at": 1798131377050,
      "invoice": {
-      "r_hash": "73k3meN2fTAXDYXJno0PB5fHZRU5rIicA0wSkceB60s=",
+      "r_hash": "vwHXEdL21nARsuCBgmXGsBXDmZ/8Xk1u5MLi5FpwqXA=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "SETTLED",
       "preimage_released": true,
-      "creation_date": "1798129971",
+      "creation_date": "1798131373",
       "expiry": "600",
-      "settle_date": "1798129974",
+      "settle_date": "1798131376",
       "is_keysend": false,
       "is_amp": false,
       "htlcs": [
        {
         "state": "SETTLED",
-        "amt_msat": "300000",
-        "accept_time": "1798129973",
-        "resolve_time": "1798129974"
+        "amt_msat": "200000",
+        "accept_time": "1798131374",
+        "resolve_time": "1798131376"
        },
        {
         "state": "SETTLED",
-        "amt_msat": "200000",
-        "accept_time": "1798129972",
-        "resolve_time": "1798129974"
+        "amt_msat": "300000",
+        "accept_time": "1798131375",
+        "resolve_time": "1798131376"
        }
       ]
      },
@@ -441,19 +468,19 @@
    ]
   },
   "below-price": {
-   "paymentHash": "c7d9a8cf05b6f1fb5b9d764d1b87b1e5c55ffb6c7c6eb90c62fbf130ac4c3ec1",
+   "paymentHash": "df9942e46839eb2e0591c648c96c7ca2818e788ca5bd7c4d05116980671e4a0e",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129974977,
+   "createdAt": 1798131377189,
    "observations": [
     {
-     "at": 1798129975111,
+     "at": 1798131377231,
      "invoice": {
-      "r_hash": "x9mozwW28ftbnXZNG4ex5cVf+2x8brkMYvvxMKxMPsE=",
+      "r_hash": "35lC5Gg56y4FkcZIyWx8ooGOeIylvXxNBRFpgGceSg4=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129974",
+      "creation_date": "1798131377",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -471,19 +498,19 @@
    ]
   },
   "excess": {
-   "paymentHash": "191384523ff7ea29e908bb73589d06ddfbba17fc8253c2a74b48ce6424fb8f57",
+   "paymentHash": "c14b75ea8d464998060678cf8ab97ec03912a7693ccbc1ac8b5aced5de652575",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129977054,
+   "createdAt": 1798131378648,
    "observations": [
     {
-     "at": 1798129977066,
+     "at": 1798131378661,
      "invoice": {
-      "r_hash": "GROEUj/36inpCLtzWJ0G3fu6F/yCU8KnS0jOZCT7j1c=",
+      "r_hash": "wUt16o1GSZgGBnjPirl+wDkSp2k8y8Gsi1rO1d5lJXU=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129977",
+      "creation_date": "1798131378",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -496,14 +523,14 @@
      }
     },
     {
-     "at": 1798129978183,
+     "at": 1798131379677,
      "invoice": {
-      "r_hash": "GROEUj/36inpCLtzWJ0G3fu6F/yCU8KnS0jOZCT7j1c=",
+      "r_hash": "wUt16o1GSZgGBnjPirl+wDkSp2k8y8Gsi1rO1d5lJXU=",
       "value_msat": "500000",
       "amt_paid_msat": "750000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798129977",
+      "creation_date": "1798131378",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -512,7 +539,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "750000",
-        "accept_time": "1798129977",
+        "accept_time": "1798131379",
         "resolve_time": "0"
        }
       ]
@@ -523,24 +550,24 @@
      }
     },
     {
-     "at": 1798129978606,
+     "at": 1798131379990,
      "invoice": {
-      "r_hash": "GROEUj/36inpCLtzWJ0G3fu6F/yCU8KnS0jOZCT7j1c=",
+      "r_hash": "wUt16o1GSZgGBnjPirl+wDkSp2k8y8Gsi1rO1d5lJXU=",
       "value_msat": "500000",
       "amt_paid_msat": "750000",
       "state": "SETTLED",
       "preimage_released": true,
-      "creation_date": "1798129977",
+      "creation_date": "1798131378",
       "expiry": "600",
-      "settle_date": "1798129978",
+      "settle_date": "1798131379",
       "is_keysend": false,
       "is_amp": false,
       "htlcs": [
        {
         "state": "SETTLED",
         "amt_msat": "750000",
-        "accept_time": "1798129977",
-        "resolve_time": "1798129978"
+        "accept_time": "1798131379",
+        "resolve_time": "1798131379"
        }
       ]
      },
@@ -555,19 +582,19 @@
    ]
   },
   "above-double": {
-   "paymentHash": "62b021ac43bc51322d85e157fbe3491ae61229e0da3759ca2b24c9518c154e73",
+   "paymentHash": "7c672ed941ed84229a8d42d6a8b2c37711d1af2ecba5b5b10b761f81fa6fe97c",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129978724,
+   "createdAt": 1798131380093,
    "observations": [
     {
-     "at": 1798129978757,
+     "at": 1798131380123,
      "invoice": {
-      "r_hash": "YrAhrEO8UTItheFX++NJGuYSKeDaN1nKKyTJUYwVTnM=",
+      "r_hash": "fGcu2UHthCKajULWqLLDdxHRry7LpbWxC3Yfgfpv6Xw=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129978",
+      "creation_date": "1798131380",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -580,14 +607,14 @@
      }
     },
     {
-     "at": 1798129980196,
+     "at": 1798131381036,
      "invoice": {
-      "r_hash": "YrAhrEO8UTItheFX++NJGuYSKeDaN1nKKyTJUYwVTnM=",
+      "r_hash": "fGcu2UHthCKajULWqLLDdxHRry7LpbWxC3Yfgfpv6Xw=",
       "value_msat": "500000",
       "amt_paid_msat": "1500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798129978",
+      "creation_date": "1798131380",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -596,7 +623,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "1500000",
-        "accept_time": "1798129979",
+        "accept_time": "1798131380",
         "resolve_time": "0"
        }
       ]
@@ -607,24 +634,24 @@
      }
     },
     {
-     "at": 1798129980622,
+     "at": 1798131381458,
      "invoice": {
-      "r_hash": "YrAhrEO8UTItheFX++NJGuYSKeDaN1nKKyTJUYwVTnM=",
+      "r_hash": "fGcu2UHthCKajULWqLLDdxHRry7LpbWxC3Yfgfpv6Xw=",
       "value_msat": "500000",
       "amt_paid_msat": "1500000",
       "state": "SETTLED",
       "preimage_released": true,
-      "creation_date": "1798129978",
+      "creation_date": "1798131380",
       "expiry": "600",
-      "settle_date": "1798129980",
+      "settle_date": "1798131381",
       "is_keysend": false,
       "is_amp": false,
       "htlcs": [
        {
         "state": "SETTLED",
         "amt_msat": "1500000",
-        "accept_time": "1798129979",
-        "resolve_time": "1798129980"
+        "accept_time": "1798131380",
+        "resolve_time": "1798131381"
        }
       ]
      },
@@ -639,17 +666,31 @@
    ],
    "payouts": [
     {
-     "paymentHash": "915f97778713b50f4a3c8e5f82cb30a843b069a5d2f1f1aa0edf773c66eda79f",
+     "paymentHash": "edf5ebb3d739ab6193c668784916ceece234df679147f9afc03cdb1dae4eefd2",
      "amountMsat": 1500000,
      "reason": "overpaid",
+     "invoiceExpiresAt": 1798131430221,
      "observations": [
       {
+       "at": 1798131425227,
        "payment": null,
        "outcome": "payout-unknown"
       },
       {
+       "at": 1798131426374,
        "payment": {
-        "payment_hash": "915f97778713b50f4a3c8e5f82cb30a843b069a5d2f1f1aa0edf773c66eda79f",
+        "payment_hash": "edf5ebb3d739ab6193c668784916ceece234df679147f9afc03cdb1dae4eefd2",
+        "value_msat": "1500000",
+        "status": "FAILED",
+        "failure_reason": "FAILURE_REASON_INCORRECT_PAYMENT_DETAILS",
+        "payment_preimage": "0000000000000000000000000000000000000000000000000000000000000000"
+       },
+       "outcome": "payout-failed-invoice-open"
+      },
+      {
+       "at": 1798131490222,
+       "payment": {
+        "payment_hash": "edf5ebb3d739ab6193c668784916ceece234df679147f9afc03cdb1dae4eefd2",
         "value_msat": "1500000",
         "status": "FAILED",
         "failure_reason": "FAILURE_REASON_INCORRECT_PAYMENT_DETAILS",
@@ -660,13 +701,15 @@
      ]
     },
     {
-     "paymentHash": "d50f6b72872bda96833427ba46e456012b7a5f8cb4de1ba74d8262fbbc25e267",
+     "paymentHash": "20857e7ea0d44848eb63a16fe270f50ecc9d9a2ab2f3b5448c88016f5e08b5c7",
      "amountMsat": 1500000,
      "reason": "overpaid",
+     "invoiceExpiresAt": 1798132090315,
      "observations": [
       {
+       "at": 1798131494949,
        "payment": {
-        "payment_hash": "d50f6b72872bda96833427ba46e456012b7a5f8cb4de1ba74d8262fbbc25e267",
+        "payment_hash": "20857e7ea0d44848eb63a16fe270f50ecc9d9a2ab2f3b5448c88016f5e08b5c7",
         "value_msat": "1500000",
         "status": "IN_FLIGHT",
         "failure_reason": "FAILURE_REASON_NONE",
@@ -675,12 +718,13 @@
        "outcome": "payout-in-flight"
       },
       {
+       "at": 1798131500116,
        "payment": {
-        "payment_hash": "d50f6b72872bda96833427ba46e456012b7a5f8cb4de1ba74d8262fbbc25e267",
+        "payment_hash": "20857e7ea0d44848eb63a16fe270f50ecc9d9a2ab2f3b5448c88016f5e08b5c7",
         "value_msat": "1500000",
         "status": "SUCCEEDED",
         "failure_reason": "FAILURE_REASON_TIMEOUT",
-        "payment_preimage": "6bb186eea485bacf755efd36ec29399aca4fa80d2d009e7d94d31c15794bdd6e"
+        "payment_preimage": "018950379446abc9fb99c9868cb1096de686d8719c51e8fca753a45938be8906"
        },
        "outcome": "payout-confirmed"
       }
@@ -689,19 +733,19 @@
    ]
   },
   "after-quote-expiry": {
-   "paymentHash": "da69177b706ccee0ab448dfa7403d1b2edadad96975a54396cc16fb6e3e160a7",
+   "paymentHash": "d9fc8c2272a9cda1c0523b46a6aae6fb2e961669bbb56422d231bf1512623f38",
    "quoteLifetimeMs": 1,
-   "createdAt": 1798129980736,
+   "createdAt": 1798131381543,
    "observations": [
     {
-     "at": 1798129980769,
+     "at": 1798131381565,
      "invoice": {
-      "r_hash": "2mkXe3BszuCrRI36dAPRsu2trZaXWlQ5bMFvtuPhYKc=",
+      "r_hash": "2fyMInKpzaHAUjtGpqrm+y6WFmm7tWQi0jG/FRJiPzg=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129980",
+      "creation_date": "1798131381",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -714,14 +758,14 @@
      }
     },
     {
-     "at": 1798129981842,
+     "at": 1798131382303,
      "invoice": {
-      "r_hash": "2mkXe3BszuCrRI36dAPRsu2trZaXWlQ5bMFvtuPhYKc=",
+      "r_hash": "2fyMInKpzaHAUjtGpqrm+y6WFmm7tWQi0jG/FRJiPzg=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798129980",
+      "creation_date": "1798131381",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -730,7 +774,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798129981",
+        "accept_time": "1798131382",
         "resolve_time": "0"
        }
       ]
@@ -741,24 +785,24 @@
      }
     },
     {
-     "at": 1798129982271,
+     "at": 1798131382622,
      "invoice": {
-      "r_hash": "2mkXe3BszuCrRI36dAPRsu2trZaXWlQ5bMFvtuPhYKc=",
+      "r_hash": "2fyMInKpzaHAUjtGpqrm+y6WFmm7tWQi0jG/FRJiPzg=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "SETTLED",
       "preimage_released": true,
-      "creation_date": "1798129980",
+      "creation_date": "1798131381",
       "expiry": "600",
-      "settle_date": "1798129982",
+      "settle_date": "1798131382",
       "is_keysend": false,
       "is_amp": false,
       "htlcs": [
        {
         "state": "SETTLED",
         "amt_msat": "500000",
-        "accept_time": "1798129981",
-        "resolve_time": "1798129982"
+        "accept_time": "1798131382",
+        "resolve_time": "1798131382"
        }
       ]
      },
@@ -772,20 +816,71 @@
     "SUCCEEDED"
    ]
   },
-  "one-part-missing": {
-   "paymentHash": "307938625db011b225155ebfcf3ba1a81883bb52a42c083cdf952b7cb41780b5",
+  "unpaid": {
+   "paymentHash": "c8dd5da52da6f32ebd850390811f974545ea1022d7fbdc7a8b2dcee637542c6d",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129982374,
+   "createdAt": 1798131382655,
    "observations": [
     {
-     "at": 1798129982414,
+     "at": 1798131382719,
      "invoice": {
-      "r_hash": "MHk4Yl2wEbIlFV6/zzuhqBiDu1KkLAg835UrfLQXgLU=",
+      "r_hash": "yN1dpS2m8y69hQOQgR+XRUXqECLX+9x6iy3O5jdULG0=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129982",
+      "creation_date": "1798131382",
+      "expiry": "4",
+      "settle_date": "0",
+      "is_keysend": false,
+      "is_amp": false,
+      "htlcs": []
+     },
+     "outcome": {
+      "status": "not-settled",
+      "invoiceState": "open"
+     }
+    },
+    {
+     "at": 1798131386725,
+     "invoice": {
+      "r_hash": "yN1dpS2m8y69hQOQgR+XRUXqECLX+9x6iy3O5jdULG0=",
+      "value_msat": "500000",
+      "amt_paid_msat": "0",
+      "state": "CANCELED",
+      "preimage_released": false,
+      "creation_date": "1798131382",
+      "expiry": "4",
+      "settle_date": "0",
+      "is_keysend": false,
+      "is_amp": false,
+      "htlcs": []
+     },
+     "outcome": {
+      "status": "not-settled",
+      "invoiceState": "canceled"
+     }
+    }
+   ],
+   "canceledAfterExpiryMs": 725,
+   "payer": [
+    "INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS"
+   ]
+  },
+  "one-part-missing": {
+   "paymentHash": "45868d72852a6b13b8d718c103183069d38a630411d7a596f3e951c543590ca1",
+   "quoteLifetimeMs": 600000,
+   "createdAt": 1798131382684,
+   "observations": [
+    {
+     "at": 1798131382728,
+     "invoice": {
+      "r_hash": "RYaNcoUqaxO41xjBAxgwadOKYwQR16WW8+lRxUNZDKE=",
+      "value_msat": "500000",
+      "amt_paid_msat": "0",
+      "state": "OPEN",
+      "preimage_released": false,
+      "creation_date": "1798131382",
       "expiry": "30",
       "settle_date": "0",
       "is_keysend": false,
@@ -798,14 +893,14 @@
      }
     },
     {
-     "at": 1798129983721,
+     "at": 1798131383366,
      "invoice": {
-      "r_hash": "MHk4Yl2wEbIlFV6/zzuhqBiDu1KkLAg835UrfLQXgLU=",
+      "r_hash": "RYaNcoUqaxO41xjBAxgwadOKYwQR16WW8+lRxUNZDKE=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129982",
+      "creation_date": "1798131382",
       "expiry": "30",
       "settle_date": "0",
       "is_keysend": false,
@@ -814,7 +909,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "200000",
-        "accept_time": "1798129983",
+        "accept_time": "1798131383",
         "resolve_time": "0"
        }
       ]
@@ -825,14 +920,14 @@
      }
     },
     {
-     "at": 1798130012435,
+     "at": 1798131412733,
      "invoice": {
-      "r_hash": "MHk4Yl2wEbIlFV6/zzuhqBiDu1KkLAg835UrfLQXgLU=",
+      "r_hash": "RYaNcoUqaxO41xjBAxgwadOKYwQR16WW8+lRxUNZDKE=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "CANCELED",
       "preimage_released": false,
-      "creation_date": "1798129982",
+      "creation_date": "1798131382",
       "expiry": "30",
       "settle_date": "0",
       "is_keysend": false,
@@ -841,8 +936,8 @@
        {
         "state": "CANCELED",
         "amt_msat": "200000",
-        "accept_time": "1798129983",
-        "resolve_time": "1798130012"
+        "accept_time": "1798131383",
+        "resolve_time": "1798131412"
        }
       ]
      },
@@ -856,71 +951,20 @@
     "INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS"
    ]
   },
-  "unpaid": {
-   "paymentHash": "77c37c1364da9bce4a1f0881ec1f2bd4cda4717ec132a8b3333b136d15efd39d",
-   "quoteLifetimeMs": 600000,
-   "createdAt": 1798129982424,
-   "observations": [
-    {
-     "at": 1798129982565,
-     "invoice": {
-      "r_hash": "d8N8E2Tam85KHwiB7B8r1M2kcX7BMqizMzsTbRXv050=",
-      "value_msat": "500000",
-      "amt_paid_msat": "0",
-      "state": "OPEN",
-      "preimage_released": false,
-      "creation_date": "1798129982",
-      "expiry": "4",
-      "settle_date": "0",
-      "is_keysend": false,
-      "is_amp": false,
-      "htlcs": []
-     },
-     "outcome": {
-      "status": "not-settled",
-      "invoiceState": "open"
-     }
-    },
-    {
-     "at": 1798129986364,
-     "invoice": {
-      "r_hash": "d8N8E2Tam85KHwiB7B8r1M2kcX7BMqizMzsTbRXv050=",
-      "value_msat": "500000",
-      "amt_paid_msat": "0",
-      "state": "CANCELED",
-      "preimage_released": false,
-      "creation_date": "1798129982",
-      "expiry": "4",
-      "settle_date": "0",
-      "is_keysend": false,
-      "is_amp": false,
-      "htlcs": []
-     },
-     "outcome": {
-      "status": "not-settled",
-      "invoiceState": "canceled"
-     }
-    }
-   ],
-   "canceledAfterExpiryMs": 364,
-   "payer": [
-    "INCORRECT_OR_UNKNOWN_PAYMENT_DETAILS"
-   ]
-  },
   "hold-canceled": {
-   "paymentHash": "ab4af4e6d3afa75f2484e61575142e22c606ca5ecd54b4fe921b88678b0c2967",
+   "paymentHash": "890a3a3fdf862901eed2c0185fd20d62c43ba38d75e63bac7764ac85253c9e4d",
    "quoteLifetimeMs": 600000,
-   "createdAt": 1798129982501,
+   "createdAt": 1798131382721,
    "observations": [
     {
-     "at": 1798129982566,
+     "at": 1798131382732,
      "invoice": {
-      "r_hash": "q0r05tOvp18khOYVdRQuIsYGyl7NVLT+khuIZ4sMKWc=",
+      "r_hash": "iQo6P9+GKQHu0sAYX9INYsQ7o4115jusd2SshSU8nk0=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798129982",
+      "creation_date": "1798131382",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -933,14 +977,14 @@
      }
     },
     {
-     "at": 1798129984035,
+     "at": 1798131383364,
      "invoice": {
-      "r_hash": "q0r05tOvp18khOYVdRQuIsYGyl7NVLT+khuIZ4sMKWc=",
+      "r_hash": "iQo6P9+GKQHu0sAYX9INYsQ7o4115jusd2SshSU8nk0=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": false,
-      "creation_date": "1798129982",
+      "creation_date": "1798131382",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -949,7 +993,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798129984",
+        "accept_time": "1798131383",
         "resolve_time": "0"
        }
       ]
@@ -960,14 +1004,14 @@
      }
     },
     {
-     "at": 1798129984095,
+     "at": 1798131383397,
      "invoice": {
-      "r_hash": "q0r05tOvp18khOYVdRQuIsYGyl7NVLT+khuIZ4sMKWc=",
+      "r_hash": "iQo6P9+GKQHu0sAYX9INYsQ7o4115jusd2SshSU8nk0=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "CANCELED",
       "preimage_released": false,
-      "creation_date": "1798129982",
+      "creation_date": "1798131382",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -976,8 +1020,8 @@
        {
         "state": "CANCELED",
         "amt_msat": "500000",
-        "accept_time": "1798129984",
-        "resolve_time": "1798129984"
+        "accept_time": "1798131383",
+        "resolve_time": "1798131383"
        }
       ]
      },
@@ -992,19 +1036,19 @@
    ]
   },
   "part-lost": {
-   "paymentHash": "8b790f8433d51b3eae1ffa934e212da96264ebbe289cb0f9e506bf4f817ff27e",
-   "quoteLifetimeMs": 600000,
-   "createdAt": 1798130090484,
+   "paymentHash": "c2c96b723a37cd6ffa1420275e690533e90b13128c8738099788eb135036a841",
+   "quoteLifetimeMs": 10000,
+   "createdAt": 1798131500362,
    "observations": [
     {
-     "at": 1798130090558,
+     "at": 1798131500372,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1017,14 +1061,14 @@
      }
     },
     {
-     "at": 1798130092589,
+     "at": 1798131501314,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1033,7 +1077,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "200000",
-        "accept_time": "1798130092",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        }
       ]
@@ -1044,14 +1088,14 @@
      }
     },
     {
-     "at": 1798130093125,
+     "at": 1798131501626,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": false,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1060,13 +1104,13 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "300000",
-        "accept_time": "1798130093",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "200000",
-        "accept_time": "1798130092",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        }
       ]
@@ -1077,14 +1121,14 @@
      }
     },
     {
-     "at": 1798130098504,
+     "at": 1798131504756,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1093,13 +1137,13 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "300000",
-        "accept_time": "1798130093",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "200000",
-        "accept_time": "1798130092",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        }
       ]
@@ -1110,14 +1154,14 @@
      }
     },
     {
-     "at": 1798130098957,
+     "at": 1798131505090,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1126,13 +1170,13 @@
        {
         "state": "SETTLED",
         "amt_msat": "300000",
-        "accept_time": "1798130093",
-        "resolve_time": "1798130098"
+        "accept_time": "1798131501",
+        "resolve_time": "1798131504"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "200000",
-        "accept_time": "1798130092",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        }
       ]
@@ -1143,14 +1187,14 @@
      }
     },
     {
-     "at": 1798130115277,
+     "at": 1798131511749,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "PENDING_SETTLE",
       "preimage_released": true,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1159,13 +1203,13 @@
        {
         "state": "SETTLED",
         "amt_msat": "300000",
-        "accept_time": "1798130093",
-        "resolve_time": "1798130098"
+        "accept_time": "1798131501",
+        "resolve_time": "1798131504"
        },
        {
         "state": "PENDING_SETTLE",
         "amt_msat": "200000",
-        "accept_time": "1798130092",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        }
       ]
@@ -1176,14 +1220,14 @@
      }
     },
     {
-     "at": 1798130149173,
+     "at": 1798131523134,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1192,13 +1236,13 @@
        {
         "state": "SETTLED",
         "amt_msat": "300000",
-        "accept_time": "1798130093",
-        "resolve_time": "1798130098"
+        "accept_time": "1798131501",
+        "resolve_time": "1798131504"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "200000",
-        "accept_time": "1798130092",
+        "accept_time": "1798131501",
         "resolve_time": "0"
        }
       ]
@@ -1209,14 +1253,14 @@
      }
     },
     {
-     "at": 1798130152218,
+     "at": 1798131526164,
      "invoice": {
-      "r_hash": "i3kPhDPVGz6uH/qTTiEtqWJk674onLD55Qa/T4F/8n4=",
+      "r_hash": "wslrcjo3zW/6FCAnXmkFM+kLExKMhzgJl4jrE1A2qEE=",
       "value_msat": "500000",
       "amt_paid_msat": "300000",
       "state": "CANCELED",
       "preimage_released": true,
-      "creation_date": "1798130090",
+      "creation_date": "1798131500",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1225,14 +1269,14 @@
        {
         "state": "SETTLED",
         "amt_msat": "300000",
-        "accept_time": "1798130093",
-        "resolve_time": "1798130098"
+        "accept_time": "1798131501",
+        "resolve_time": "1798131504"
        },
        {
         "state": "CANCELED",
         "amt_msat": "200000",
-        "accept_time": "1798130092",
-        "resolve_time": "1798130151"
+        "accept_time": "1798131501",
+        "resolve_time": "1798131525"
        }
       ]
      },
@@ -1244,17 +1288,19 @@
    ],
    "payouts": [
     {
-     "paymentHash": "1b544dab1fa8632ad16b917ca07839212a53e8409ceb3bbd97ce37db0689a21e",
+     "paymentHash": "07d3c13fb977798804e91b942fdbc1119388f68d498e1397c66977075c05fdb7",
      "amountMsat": 300000,
      "reason": "underpaid",
+     "invoiceExpiresAt": 1798132127903,
      "observations": [
       {
+       "at": 1798131529269,
        "payment": {
-        "payment_hash": "1b544dab1fa8632ad16b917ca07839212a53e8409ceb3bbd97ce37db0689a21e",
+        "payment_hash": "07d3c13fb977798804e91b942fdbc1119388f68d498e1397c66977075c05fdb7",
         "value_msat": "300000",
         "status": "SUCCEEDED",
         "failure_reason": "FAILURE_REASON_NONE",
-        "payment_preimage": "5ba91c5e30dec3b0b4259bf635c0a43eb8012bbcdf16155038a0e31f74e07265"
+        "payment_preimage": "67c16ca0036cdd196c4bf5d584d3c41bc8ec361e2657c34fdc710300158761ed"
        },
        "outcome": "payout-confirmed"
       }
@@ -1263,19 +1309,19 @@
    ]
   },
   "part-lost-price-kept": {
-   "paymentHash": "6a441a30372cf6db5e4f7a127f942513b3dd72f4e259011cf75fb77c840c074a",
-   "quoteLifetimeMs": 600000,
-   "createdAt": 1798130093160,
+   "paymentHash": "9434cf4d256fd7cc524195fec6ef2e57102930ffcf3daa7bcee844f3d8d08acc",
+   "quoteLifetimeMs": 10000,
+   "createdAt": 1798131501665,
    "observations": [
     {
-     "at": 1798130093171,
+     "at": 1798131501677,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1288,14 +1334,14 @@
      }
     },
     {
-     "at": 1798130094433,
+     "at": 1798131502618,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1304,7 +1350,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "100000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        }
       ]
@@ -1315,14 +1361,14 @@
      }
     },
     {
-     "at": 1798130095065,
+     "at": 1798131502935,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "600000",
       "state": "ACCEPTED",
       "preimage_released": false,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1331,13 +1377,13 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "100000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        }
       ]
@@ -1348,14 +1394,14 @@
      }
     },
     {
-     "at": 1798130098506,
+     "at": 1798131504758,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "600000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1364,13 +1410,13 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "100000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        }
       ]
@@ -1381,14 +1427,14 @@
      }
     },
     {
-     "at": 1798130099650,
+     "at": 1798131505315,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "600000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1397,13 +1443,13 @@
        {
         "state": "SETTLED",
         "amt_msat": "500000",
-        "accept_time": "1798130094",
-        "resolve_time": "1798130099"
+        "accept_time": "1798131502",
+        "resolve_time": "1798131505"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "100000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        }
       ]
@@ -1414,14 +1460,14 @@
      }
     },
     {
-     "at": 1798130115280,
+     "at": 1798131511752,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "600000",
       "state": "PENDING_SETTLE",
       "preimage_released": true,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1430,13 +1476,13 @@
        {
         "state": "SETTLED",
         "amt_msat": "500000",
-        "accept_time": "1798130094",
-        "resolve_time": "1798130099"
+        "accept_time": "1798131502",
+        "resolve_time": "1798131505"
        },
        {
         "state": "PENDING_SETTLE",
         "amt_msat": "100000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        }
       ]
@@ -1447,14 +1493,14 @@
      }
     },
     {
-     "at": 1798130149176,
+     "at": 1798131523136,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "600000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1463,13 +1509,13 @@
        {
         "state": "SETTLED",
         "amt_msat": "500000",
-        "accept_time": "1798130094",
-        "resolve_time": "1798130099"
+        "accept_time": "1798131502",
+        "resolve_time": "1798131505"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "100000",
-        "accept_time": "1798130094",
+        "accept_time": "1798131502",
         "resolve_time": "0"
        }
       ]
@@ -1480,14 +1526,14 @@
      }
     },
     {
-     "at": 1798130152438,
+     "at": 1798131526169,
      "invoice": {
-      "r_hash": "akQaMDcs9tteT3oSf5QlE7PdcvTiWQEc91+3fIQMB0o=",
+      "r_hash": "lDTPTSVv18xSQZX+xu8uVxApMP/PPap7zuhE89jQisw=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "CANCELED",
       "preimage_released": true,
-      "creation_date": "1798130093",
+      "creation_date": "1798131501",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1496,38 +1542,38 @@
        {
         "state": "SETTLED",
         "amt_msat": "500000",
-        "accept_time": "1798130094",
-        "resolve_time": "1798130099"
+        "accept_time": "1798131502",
+        "resolve_time": "1798131505"
        },
        {
         "state": "CANCELED",
         "amt_msat": "100000",
-        "accept_time": "1798130094",
-        "resolve_time": "1798130152"
+        "accept_time": "1798131502",
+        "resolve_time": "1798131525"
        }
       ]
      },
      "outcome": {
-      "status": "job-recorded",
-      "job": "ready"
+      "status": "liability-recorded",
+      "reason": "quote-expired"
      }
     }
    ]
   },
   "all-lost": {
-   "paymentHash": "25b28bbf89d116ede14226f3c32a26991bc31ec4c95ef3e7c8ef6df7322ae7b4",
-   "quoteLifetimeMs": 600000,
-   "createdAt": 1798130095108,
+   "paymentHash": "674b93d99a7d3888593f4e986f87d527fd1e9e749efa24e15da499b1c24f1c29",
+   "quoteLifetimeMs": 10000,
+   "createdAt": 1798131502964,
    "observations": [
     {
-     "at": 1798130095122,
+     "at": 1798131502975,
      "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
+      "r_hash": "Z0uT2Zp9OIhZP06Yb4fVJ/0ennSe+iThXaSZscJPHCk=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798130095",
+      "creation_date": "1798131502",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1540,14 +1586,14 @@
      }
     },
     {
-     "at": 1798130096596,
+     "at": 1798131503603,
      "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
+      "r_hash": "Z0uT2Zp9OIhZP06Yb4fVJ/0ennSe+iThXaSZscJPHCk=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798130095",
+      "creation_date": "1798131502",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1556,7 +1602,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        }
       ]
@@ -1567,14 +1613,14 @@
      }
     },
     {
-     "at": 1798130096910,
+     "at": 1798131503812,
      "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
+      "r_hash": "Z0uT2Zp9OIhZP06Yb4fVJ/0ennSe+iThXaSZscJPHCk=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": false,
-      "creation_date": "1798130095",
+      "creation_date": "1798131502",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1583,13 +1629,13 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        }
       ]
@@ -1600,14 +1646,14 @@
      }
     },
     {
-     "at": 1798130098507,
+     "at": 1798131504760,
      "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
+      "r_hash": "Z0uT2Zp9OIhZP06Yb4fVJ/0ennSe+iThXaSZscJPHCk=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130095",
+      "creation_date": "1798131502",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1616,13 +1662,13 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        }
       ]
@@ -1633,14 +1679,14 @@
      }
     },
     {
-     "at": 1798130115282,
+     "at": 1798131511753,
      "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
+      "r_hash": "Z0uT2Zp9OIhZP06Yb4fVJ/0ennSe+iThXaSZscJPHCk=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "PENDING_SETTLE",
       "preimage_released": true,
-      "creation_date": "1798130095",
+      "creation_date": "1798131502",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1649,13 +1695,13 @@
        {
         "state": "PENDING_SETTLE",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        },
        {
         "state": "PENDING_SETTLE",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        }
       ]
@@ -1666,14 +1712,14 @@
      }
     },
     {
-     "at": 1798130149189,
+     "at": 1798131523138,
      "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
+      "r_hash": "Z0uT2Zp9OIhZP06Yb4fVJ/0ennSe+iThXaSZscJPHCk=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130095",
+      "creation_date": "1798131502",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1682,13 +1728,13 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        },
        {
         "state": "ACCEPTED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
+        "accept_time": "1798131503",
         "resolve_time": "0"
        }
       ]
@@ -1699,47 +1745,14 @@
      }
     },
     {
-     "at": 1798130152656,
+     "at": 1798131526180,
      "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
-      "value_msat": "500000",
-      "amt_paid_msat": "250000",
-      "state": "ACCEPTED",
-      "preimage_released": true,
-      "creation_date": "1798130095",
-      "expiry": "600",
-      "settle_date": "0",
-      "is_keysend": false,
-      "is_amp": false,
-      "htlcs": [
-       {
-        "state": "CANCELED",
-        "amt_msat": "250000",
-        "accept_time": "1798130096",
-        "resolve_time": "1798130152"
-       },
-       {
-        "state": "ACCEPTED",
-        "amt_msat": "250000",
-        "accept_time": "1798130096",
-        "resolve_time": "0"
-       }
-      ]
-     },
-     "outcome": {
-      "status": "not-settled",
-      "invoiceState": "held"
-     }
-    },
-    {
-     "at": 1798130154203,
-     "invoice": {
-      "r_hash": "JbKLv4nRFu3hQibzwyommRvDHsTJXvPnyO9t9zIq57Q=",
+      "r_hash": "Z0uT2Zp9OIhZP06Yb4fVJ/0ennSe+iThXaSZscJPHCk=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "CANCELED",
       "preimage_released": true,
-      "creation_date": "1798130095",
+      "creation_date": "1798131502",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1748,14 +1761,14 @@
        {
         "state": "CANCELED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
-        "resolve_time": "1798130152"
+        "accept_time": "1798131503",
+        "resolve_time": "1798131525"
        },
        {
         "state": "CANCELED",
         "amt_msat": "250000",
-        "accept_time": "1798130096",
-        "resolve_time": "1798130152"
+        "accept_time": "1798131503",
+        "resolve_time": "1798131525"
        }
       ]
      },
@@ -1767,19 +1780,19 @@
    ]
   },
   "claimed-on-chain": {
-   "paymentHash": "e0a1ef522a5b32d5f6a6e059e7b011c957c95f01996f5a08b73912f84a4cc8bf",
-   "quoteLifetimeMs": 600000,
-   "createdAt": 1798130096967,
+   "paymentHash": "f115f3498c05980d5e87078a8947acf84cfd9be27f13edd919e74cf2b479524b",
+   "quoteLifetimeMs": 10000,
+   "createdAt": 1798131503844,
    "observations": [
     {
-     "at": 1798130096979,
+     "at": 1798131503855,
      "invoice": {
-      "r_hash": "4KHvUipbMtX2puBZ57ARyVfJXwGZb1oItzkS+EpMyL8=",
+      "r_hash": "8RXzSYwFmA1ehweKiUes+Ez9m+J/E+3ZGedM8rR5Uks=",
       "value_msat": "500000",
       "amt_paid_msat": "0",
       "state": "OPEN",
       "preimage_released": false,
-      "creation_date": "1798130096",
+      "creation_date": "1798131503",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1792,14 +1805,14 @@
      }
     },
     {
-     "at": 1798130097842,
+     "at": 1798131504379,
      "invoice": {
-      "r_hash": "4KHvUipbMtX2puBZ57ARyVfJXwGZb1oItzkS+EpMyL8=",
+      "r_hash": "8RXzSYwFmA1ehweKiUes+Ez9m+J/E+3ZGedM8rR5Uks=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": false,
-      "creation_date": "1798130096",
+      "creation_date": "1798131503",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1808,7 +1821,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798130097",
+        "accept_time": "1798131504",
         "resolve_time": "0"
        }
       ]
@@ -1819,14 +1832,14 @@
      }
     },
     {
-     "at": 1798130098509,
+     "at": 1798131504762,
      "invoice": {
-      "r_hash": "4KHvUipbMtX2puBZ57ARyVfJXwGZb1oItzkS+EpMyL8=",
+      "r_hash": "8RXzSYwFmA1ehweKiUes+Ez9m+J/E+3ZGedM8rR5Uks=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130096",
+      "creation_date": "1798131503",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1835,7 +1848,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798130097",
+        "accept_time": "1798131504",
         "resolve_time": "0"
        }
       ]
@@ -1846,14 +1859,14 @@
      }
     },
     {
-     "at": 1798130115284,
+     "at": 1798131511755,
      "invoice": {
-      "r_hash": "4KHvUipbMtX2puBZ57ARyVfJXwGZb1oItzkS+EpMyL8=",
+      "r_hash": "8RXzSYwFmA1ehweKiUes+Ez9m+J/E+3ZGedM8rR5Uks=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "PENDING_SETTLE",
       "preimage_released": true,
-      "creation_date": "1798130096",
+      "creation_date": "1798131503",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1862,7 +1875,7 @@
        {
         "state": "PENDING_SETTLE",
         "amt_msat": "500000",
-        "accept_time": "1798130097",
+        "accept_time": "1798131504",
         "resolve_time": "0"
        }
       ]
@@ -1873,14 +1886,14 @@
      }
     },
     {
-     "at": 1798130149193,
+     "at": 1798131523139,
      "invoice": {
-      "r_hash": "4KHvUipbMtX2puBZ57ARyVfJXwGZb1oItzkS+EpMyL8=",
+      "r_hash": "8RXzSYwFmA1ehweKiUes+Ez9m+J/E+3ZGedM8rR5Uks=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "ACCEPTED",
       "preimage_released": true,
-      "creation_date": "1798130096",
+      "creation_date": "1798131503",
       "expiry": "600",
       "settle_date": "0",
       "is_keysend": false,
@@ -1889,7 +1902,7 @@
        {
         "state": "ACCEPTED",
         "amt_msat": "500000",
-        "accept_time": "1798130097",
+        "accept_time": "1798131504",
         "resolve_time": "0"
        }
       ]
@@ -1900,30 +1913,30 @@
      }
     },
     {
-     "at": 1798130157556,
+     "at": 1798131527695,
      "invoice": {
-      "r_hash": "4KHvUipbMtX2puBZ57ARyVfJXwGZb1oItzkS+EpMyL8=",
+      "r_hash": "8RXzSYwFmA1ehweKiUes+Ez9m+J/E+3ZGedM8rR5Uks=",
       "value_msat": "500000",
       "amt_paid_msat": "500000",
       "state": "SETTLED",
       "preimage_released": true,
-      "creation_date": "1798130096",
+      "creation_date": "1798131503",
       "expiry": "600",
-      "settle_date": "1798130157",
+      "settle_date": "1798131526",
       "is_keysend": false,
       "is_amp": false,
       "htlcs": [
        {
         "state": "SETTLED",
         "amt_msat": "500000",
-        "accept_time": "1798130097",
-        "resolve_time": "1798130157"
+        "accept_time": "1798131504",
+        "resolve_time": "1798131526"
        }
       ]
      },
      "outcome": {
-      "status": "job-recorded",
-      "job": "ready"
+      "status": "liability-recorded",
+      "reason": "quote-expired"
      }
     }
    ]

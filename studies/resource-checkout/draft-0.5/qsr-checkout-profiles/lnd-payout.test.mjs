@@ -15,12 +15,15 @@ const orderId = 'fixture-payout-order';
 const paymentId = lndFixturePaymentId('c3'.repeat(32));
 const amountMsat = 12_000;
 const noPreimage = '0'.repeat(64);
+const invoiceExpiresAt = 20_000;
+const invoiceClosedAt = invoiceExpiresAt + 60_000;
 
 /** An order whose customer is owed the whole payment. */
 function claim(t, name) {
   const path = join(scratch, `lnd-payout-${name}.sqlite`);
+  let now = 11_500;
   const journal = createJournal(path, {
-    clock: () => 11_500,
+    clock: () => now,
     policy: { inventoryUnits: 10, allocationUnits: 10, priceMsat: 5_000, quoteLifetimeMs: 500, maxUnpaidQuotes: 1, maxReservedUnits: 10 },
   });
   t.after(() => journal.close());
@@ -28,6 +31,7 @@ function claim(t, name) {
   journal.acceptSettlement({ paymentId, network, receiver, amountMsat, settledAt: 11_500 });
   return {
     journal,
+    time(value) { now = value; },
     approve(number, preimage) {
       const approval = {
         orderId, paymentId, network, provider: receiver, amountMsat, reason: 'overpaid',
@@ -35,9 +39,10 @@ function claim(t, name) {
         payoutId: lndFixturePaymentId(sha256(preimage)),
       };
       assert.equal(journal.beginCompensation(approval).executionAuthorized, true);
-      return approval;
+      return { ...approval, invoiceExpiresAt };
     },
-    observe: (approval, readFixtureLookup) => createLndFixturePayoutObserver({ journal, readFixtureLookup }).observePayout(approval).status,
+    observe: (approval, readFixtureLookup) =>
+      createLndFixturePayoutObserver({ journal, readFixtureLookup, clock: () => now }).observePayout(approval).status,
     owed: () => readReconciliation(path).paymentLiabilities.amountMsat,
     paid: () => readReconciliation(path).compensationPaid.amountMsat,
   };
@@ -79,12 +84,18 @@ test('a refund that LND does not know stays open', (t) => {
   assert.equal(f.observe(approval, () => { throw new Error('refused'); }), 'unavailable');
   assert.equal(f.journal.readCompensation(orderId).payoutId, approval.payoutId);
   assert.throws(() => f.observe({ ...approval, payoutId: 'fixture-other-payout' }, () => null), /must name the payment hash/);
+  assert.throws(() => f.observe({ ...approval, invoiceExpiresAt: undefined }, () => null), /expiry of the refund invoice/);
+  // Not even after the invoice expired, because a paid refund that was deleted from LND looks the same.
+  f.time(invoiceClosedAt);
+  assert.equal(f.observe(approval, () => null), 'payout-unknown');
+  assert.equal(f.journal.readCompensation(orderId).payoutId, approval.payoutId);
 });
 
 test('an answer that does not fit the approved refund changes nothing', (t) => {
   const f = claim(t, 'mismatch');
   const preimage = 'fb'.repeat(32);
   const approval = f.approve(1, preimage);
+  f.time(invoiceClosedAt);
   for (const response of [
     answer(preimage, 'SUCCEEDED', { payment_hash: 'c3'.repeat(32) }),
     answer(preimage, 'SUCCEEDED', { value_msat: '11999' }),
@@ -103,14 +114,41 @@ test('an answer that does not fit the approved refund changes nothing', (t) => {
   assert.deepEqual([f.owed(), f.paid()], ['12000', '0']);
 });
 
-test('a failed refund opens the claim again and a late success still closes it', (t) => {
+test('a failed refund opens the claim only when its invoice can no longer be paid', (t) => {
   const f = claim(t, 'failed');
   const [first, second] = ['fb'.repeat(32), 'fc'.repeat(32)];
   const refused = f.approve(1, first);
+  for (const now of [11_500, invoiceExpiresAt, invoiceClosedAt - 1]) {
+    f.time(now);
+    assert.equal(f.observe(refused, answer(first, 'FAILED')), 'payout-failed-invoice-open');
+    assert.throws(() => f.approve(2, second), /conflicts with the original payout/);
+  }
+  f.time(invoiceClosedAt);
   for (const attempt of ['first', 'repeated']) assert.equal(f.observe(refused, answer(first, 'FAILED')), 'payout-failed', attempt);
   assert.equal(f.journal.readCompensation(orderId), null);
+  // A refund that nobody approved is an error of the caller.
+  const unapproved = { ...refused, payoutId: lndFixturePaymentId(sha256(second)) };
+  assert.throws(() => f.observe(unapproved, answer(second, 'SUCCEEDED')), /no authorized compensation/);
   // Somebody sent the failed refund again. The money is gone, so the claim is closed.
   assert.equal(f.observe(refused, answer(first, 'SUCCEEDED')), 'payout-confirmed');
   assert.throws(() => f.approve(2, second), /conflicts with the original payout/);
+  assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
+  // LND forgot that it was paid and now reports a failure.
+  assert.equal(f.observe(refused, answer(first, 'FAILED')), 'payout-conflict');
+  assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
+});
+
+test('a refund that was paid beside another one is reported as a conflict', (t) => {
+  const f = claim(t, 'twice');
+  const [first, second] = ['fb'.repeat(32), 'fc'.repeat(32)];
+  const refused = f.approve(1, first);
+  f.time(invoiceClosedAt);
+  assert.equal(f.observe(refused, answer(first, 'FAILED')), 'payout-failed');
+  assert.equal(f.observe(refused, answer(first, 'IN_FLIGHT')), 'payout-conflict');
+  const next = f.approve(2, second);
+  assert.equal(f.observe(refused, answer(first, 'IN_FLIGHT')), 'payout-conflict');
+  for (const [refund, preimage, status] of [
+    [refused, first, 'payout-conflict'], [next, second, 'payout-confirmed'], [refused, first, 'payout-conflict'],
+  ]) assert.equal(f.observe(refund, answer(preimage, 'SUCCEEDED')), status);
   assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
 });

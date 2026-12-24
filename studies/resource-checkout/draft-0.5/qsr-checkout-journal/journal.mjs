@@ -18,6 +18,8 @@ const providerPlasmaSchemaVersion = 27;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
+/** A payout that has a known outcome already is reported with another one. The customer may have been paid twice. */
+export class PayoutConflictError extends Error {}
 const providerPriceScale = 1_000n;
 // A go-zenon node refuses to roll back more than 30 momentums, so a block this deep is final.
 const finalDepth = 30;
@@ -1132,8 +1134,9 @@ class Journal {
         const { amountMsat, ...payout } = failed;
         if (state !== 'confirmed' || !matches(payout, amountMsat)) return { ...payout, payoutReceiptId: null, failed: true };
         // The payout was sent again although it had been recorded as failed. Money that was paid closes the claim.
-        requireCondition(this.readCompensation(orderId) === null && amountMsat === owedMsat(order),
-          'a failed payout was confirmed beside another approval or claim');
+        if (this.readCompensation(orderId) !== null || amountMsat !== owedMsat(order)) {
+          throw new PayoutConflictError('a failed payout was confirmed beside another approval or claim');
+        }
         this.#db.prepare(`INSERT INTO ${table} (order_id, approval_id, payout_id, destination) VALUES (?, ?, ?, ?)`)
           .run(orderId, payout.approvalId, payoutId, payout.destination);
         this.#db.prepare('DELETE FROM failed_payouts WHERE payout_id = ?').run(payoutId);
@@ -1143,7 +1146,7 @@ class Journal {
       const amountMsat = failed?.amountMsat ?? owedMsat(order);
       if (!matches(intent, amountMsat)) return intent;
       if (state === 'failed') {
-        requireCondition(intent.payoutReceiptId === null, 'a confirmed payout cannot fail');
+        if (intent.payoutReceiptId !== null) throw new PayoutConflictError('a confirmed payout cannot fail');
         this.#db.prepare(`DELETE FROM ${table} WHERE order_id = ?`).run(orderId);
         this.#db.prepare('INSERT INTO failed_payouts VALUES (?, ?, ?, ?, ?)')
           .run(payoutId, orderId, intent.approvalId, intent.destination, amountMsat);
