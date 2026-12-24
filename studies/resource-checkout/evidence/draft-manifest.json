@@ -13,9 +13,9 @@
       "sha256": "edd198430c6909ee75346625090f4e0b653b5e9a0a651cb55fc114b2c32f774c"
     },
     {
-      "bytes": 17166,
+      "bytes": 17921,
       "path": "CHANGELOG.md",
-      "sha256": "312215b236ff88bd68fec07d8d479d9b1008fa4341c7acca7e463c33010a873f"
+      "sha256": "4d697ebe45cb54d9c119f5bf55e9bee24b7a3f3cad087bf8e36331d547a84990"
     },
     {
       "bytes": 1333,
@@ -83,9 +83,9 @@
       "sha256": "c966631acbd3df3b49b1d5bbbceccd3720ae122db4c0a3c17e490421697de243"
     },
     {
-      "bytes": 7854,
+      "bytes": 8239,
       "path": "evidence/claims.md",
-      "sha256": "22214783ea5846d8c54a092739849227a1405b8bc4ee3155e1ceeabb7472ed01"
+      "sha256": "93ecdb4b88a402ed0473c6f074135dd42ef6e64198271fa27f88733795f6df10"
     },
     {
       "bytes": 7370,

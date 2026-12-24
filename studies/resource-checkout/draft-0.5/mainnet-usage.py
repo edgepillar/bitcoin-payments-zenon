@@ -27,6 +27,7 @@ QSR = "zts1qsrxxxxxxxxxxxxxmrhjll"
 PLASMA = "z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp"
 CONTRACT_PREFIX = "z1qxemded"
 FUSE, CANCEL = "5ac942e8", "f9ca9dc3"  # SHA3-256 of Fuse(address) and CancelFuse(hash), first four bytes
+UPDATE = "20093ea6"  # the same of Update(), which the node of a block producer sends to contracts by itself
 USER_SEND, USER_RECEIVE, CONTRACT_SEND, CONTRACT_RECEIVE = 2, 3, 4, 5
 SUCCESS = 1  # result that a contract writes into its receive block
 PAGE = 500
@@ -34,6 +35,7 @@ DEADLINE = 600  # the ten-minute deadline of the receive card
 EXPIRY = 3600  # momentums between a Fuse and its earliest cancellation
 FINAL = 30  # momentums that a node can still replace
 MONTH = 30 * 86400
+ROUND_THE_CLOCK = 20  # different UTC hours of the day with a block, because a program does not sleep
 
 
 def call(node, method, params):
@@ -166,8 +168,7 @@ def card_task(sends, received):
     """The card's task, read narrowly: ZNN that one account sent to another. Each send gets exactly one outcome."""
     outcomes, recipients = Counter(), defaultdict(set)
     for moment, block in sends:
-        if (block["z"] != ZNN or int(block["amt"]) == 0 or block["to"] == block["a"] or
-                block["to"].startswith(CONTRACT_PREFIX)):
+        if not between_accounts(block):
             continue
         answer = received.get(block["h"])
         if answer:
@@ -185,6 +186,76 @@ def card_task(sends, received):
         "all_but_fused_within_deadline": {"sends": sum(outcomes[name] for name in unmet),
                                           "recipients": len(set().union(*(recipients[name] for name in unmet)))},
     }
+
+
+def between_accounts(block):
+    return (block["z"] == ZNN and int(block["amt"]) > 0 and block["to"] != block["a"] and
+            not block["to"].startswith(CONTRACT_PREFIX))
+
+
+def most_recipients(sends, start, end):
+    """The highest number of accounts that were sent ZNN by another account within 30 days in a row."""
+    if end - start < MONTH:
+        return None
+    task = [(moment, block["to"]) for moment, block in sends if between_accounts(block)]
+    return max(len({to for moment, to in task if first <= moment < first + MONTH})
+               for first in range(start, end - MONTH + 1, 86400))
+
+
+def node_update(block):
+    return block["k"] == USER_SEND and block["to"].startswith(CONTRACT_PREFIX) and payload(block).hex() == UPDATE
+
+
+def fits_agent_card(block):
+    """The card covers blocks that need 21,000 Plasma: every receive, and a send without data to another user."""
+    return block["k"] == USER_RECEIVE or not (block["to"].startswith(CONTRACT_PREFIX) or payload(block))
+
+
+def agent_card(signed, start, end):
+    """Blocks with proof of work that the agent card could have covered, for all accounts and for likely programs.
+
+    The updates that a node sends by itself are left out. They cannot use proof of work and are too large for the card.
+    """
+    own = defaultdict(list)
+    for moment, block in signed:
+        if not node_update(block):
+            own[block["a"]].append((moment, block))
+    days = (end - start) / 86400
+    likely = [account for account, blocks in own.items() if len(blocks) >= days or
+              len({moment // 3600 % 24 for moment, _ in blocks}) >= ROUND_THE_CLOCK]
+
+    def late(moment, block):
+        return block["k"] == USER_RECEIVE and moment - block["p"]["t"] > DEADLINE
+
+    def pairs(accounts, needed, first=start, last=end):
+        """The card covers two operations of one account. Count the pairs and the accounts that have at least one."""
+        found = [sum(fits_agent_card(block) and needed(moment, block) for moment, block in own[account]
+                     if first <= moment < last) // 2 for account in accounts]
+        return {"pairs": sum(found), "accounts": sum(number > 0 for number in found)}
+
+    def worked(_, block):
+        return block["d"] > 0
+
+    def report(accounts):
+        blocks = [(moment, block) for account in accounts for moment, block in own[account]]
+        return {"accounts": len(accounts), "blocks": len(blocks),
+                "proof_of_work_blocks": sum(worked(*item) for item in blocks),
+                "receives_after_deadline": sum(late(*item) for item in blocks),
+                "fitting_with_proof_of_work": pairs(accounts, worked),
+                "fitting_with_proof_of_work_or_late":
+                    pairs(accounts, lambda moment, block: worked(moment, block) or late(moment, block))}
+
+    busiest = Counter({account: sum(block["k"] == USER_SEND for _, block in blocks) for account, blocks in own.items()})
+    updates = [block for _, block in signed if node_update(block)]
+    return {"node_updates": {"blocks": len(updates), "accounts": len({block["a"] for block in updates})},
+            "all_accounts": report(list(own)) | {"periods": [
+                pairs(own, worked, first, min(first + MONTH, end)) for first in range(start, end, MONTH)]},
+            "at_least_one_block_per_day_or_in_20_hours_of_the_day": report(likely),
+            "ten_busiest_senders": {
+                "share_of_sends": round(sum(n for _, n in busiest.most_common(10)) / max(1, sum(busiest.values())), 2),
+                "sends": sum(n for _, n in busiest.most_common(10)),
+                "sends_with_proof_of_work": sum(block["k"] == USER_SEND and block["d"] > 0
+                                                for account, _ in busiest.most_common(10) for _, block in own[account])}}
 
 
 def measure(rows, start, end):
@@ -266,6 +337,8 @@ def measure(rows, start, end):
         "any_znn_receive_with_proof_of_work_or_late": {
             "receives": len(wide), "accounts": len({block["a"] for _, block in wide})},
         "znn_sends_between_accounts": card_task(sends, received),
+        "most_recipients_in_30_days_in_a_row": most_recipients(sends, start, end),
+        "agent_card": agent_card(signed, start, end),
         "periods": [period(first) for first in range(start, end, MONTH)],
         "fusions": {
             "fuses": len(fuses), "for_another_account": len(sponsored), "providers": len(providers),

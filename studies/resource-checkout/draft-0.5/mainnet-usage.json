@@ -97,6 +97,60 @@
       "recipients": 31
     }
   },
+  "most_recipients_in_30_days_in_a_row": 30,
+  "agent_card": {
+    "node_updates": {
+      "blocks": 13912,
+      "accounts": 22
+    },
+    "all_accounts": {
+      "accounts": 616,
+      "blocks": 6455,
+      "proof_of_work_blocks": 600,
+      "receives_after_deadline": 679,
+      "fitting_with_proof_of_work": {
+        "pairs": 70,
+        "accounts": 46
+      },
+      "fitting_with_proof_of_work_or_late": {
+        "pairs": 255,
+        "accounts": 132
+      },
+      "periods": [
+        {
+          "pairs": 25,
+          "accounts": 18
+        },
+        {
+          "pairs": 30,
+          "accounts": 24
+        },
+        {
+          "pairs": 11,
+          "accounts": 8
+        }
+      ]
+    },
+    "at_least_one_block_per_day_or_in_20_hours_of_the_day": {
+      "accounts": 6,
+      "blocks": 986,
+      "proof_of_work_blocks": 4,
+      "receives_after_deadline": 100,
+      "fitting_with_proof_of_work": {
+        "pairs": 0,
+        "accounts": 0
+      },
+      "fitting_with_proof_of_work_or_late": {
+        "pairs": 49,
+        "accounts": 6
+      }
+    },
+    "ten_busiest_senders": {
+      "share_of_sends": 0.18,
+      "sends": 629,
+      "sends_with_proof_of_work": 11
+    }
+  },
   "periods": [
     {
       "days": 30,

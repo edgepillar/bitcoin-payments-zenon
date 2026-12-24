@@ -18,14 +18,14 @@
       "sha256": "e5580b832e4485a10f82f3e39af5f0f67fd7ebaa398f7795b228ddeef9b4f0fd"
     },
     {
-      "bytes": 37515,
+      "bytes": 37596,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "88b01f67e8665855d974b2362782d5c89b53b418c57780fab18838541e8f140d"
+      "sha256": "51be2009932b1e69a264bd0e686fdcf21f4f8f041d7d9e37d53b0b09a8fc1b87"
     },
     {
-      "bytes": 21233,
+      "bytes": 21746,
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-discovery-appendix.md",
-      "sha256": "b0fdbd37728004d91dbf1ef4c27e882d09adf234c918a861c9acce3eedc7629f"
+      "sha256": "442011714fa92f90de5bf5af85c6dfd709b82f5ca49dcc704beeda5e87550886"
     },
     {
       "bytes": 13801,
@@ -49,8 +49,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md",
-      "bytes": 6353,
-      "sha256": "31bb72d9f086054359f91db14be7e59158b30fe49693ee3f503abd3cddf56f47"
+      "bytes": 9535,
+      "sha256": "fec0d1fe0b358d4101009c021b7d0f8ef02f44a58d32c2f6539717f825c3760d"
     },
     {
       "bytes": 8374,
@@ -74,13 +74,13 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/mainnet-usage.json",
-      "bytes": 3555,
-      "sha256": "0285d53084d2b42c6c3ce77d1c76361bc31c58e6ed0746b35a0101212e9ac440"
+      "bytes": 4757,
+      "sha256": "632d2167d046671988c9eb6ea8076ef103bec9b2932296be053e8120cb370b51"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/mainnet-usage.py",
-      "bytes": 15141,
-      "sha256": "9accb5f8b8b84f85310b36df400905d31e1edf0febbfb9a2155a3c9745e82d9b"
+      "bytes": 19188,
+      "sha256": "b3556229e3151129a973c51236b2c5e7d1b191b6fd895ec3307ce7eca93bafee"
     },
     {
       "bytes": 967,

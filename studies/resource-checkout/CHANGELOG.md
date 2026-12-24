@@ -1,5 +1,11 @@
 # Changelog
 
+## Draft 0.5.1 agent card on mainnet
+
+- Count how many blocks on mainnet would have fitted the agent card. In 90 days it was 70 pairs with proof of work among all accounts, worth about 45 USD, or 255 with late receives, worth about 163 USD. In our judgement this speaks for stopping that card too, unless the interviews show a need that the chain does not.
+- Correct what the mainnet page said about frequent senders. The ten busiest accounts appear to be nodes that update contracts on their own. They do not show that other frequent users have enough fused QSR, and the stop rule no longer says so.
+- Name the busiest 30 days in a row in the stop rule instead of the busiest fixed period. It also says now how the ten accounts for a pilot are counted.
+
 ## Draft 0.5.1 stop rule
 
 - Fix when the paid receive card stops, before any answer to the open question was evaluated. Until now only the conditions for going on were written down. Without a reported need the card stops on 10 January 2027. Otherwise it stops on 24 January, unless the gate for going on is met.
