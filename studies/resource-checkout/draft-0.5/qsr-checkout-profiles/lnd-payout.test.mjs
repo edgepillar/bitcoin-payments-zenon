@@ -255,11 +255,12 @@ test('a refund invoice is checked before its approval', () => {
   for (const [options, status] of [
     [{ request: 'LNBCRT120N1FIXTURE' }, 'refund-ready'],
     [{ now: 20_000 }, 'refund-wrong-expiry'],
-    // Without own limits an invoice has to live for five minutes to one day.
+    // Without own limits an invoice has to live for five minutes to 25 hours. LND's default is one day.
     [{ limits: {}, now: 20_000, fields: { expiry: '309' } }, 'refund-wrong-expiry'],
     [{ limits: {}, now: 20_000, fields: { expiry: '310' } }, 'refund-ready'],
-    [{ limits: {}, now: 20_000, fields: { expiry: '86410' } }, 'refund-ready'],
-    [{ limits: {}, now: 20_000, fields: { expiry: '86411' } }, 'refund-wrong-expiry'],
+    [{ limits: {}, now: 9_000, fields: { expiry: '86400' } }, 'refund-ready'],
+    [{ limits: {}, now: 20_000, fields: { expiry: '90010' } }, 'refund-ready'],
+    [{ limits: {}, now: 20_000, fields: { expiry: '90011' } }, 'refund-wrong-expiry'],
     [{ fields: { num_msat: '12001' } }, 'refund-wrong-amount'],
     [{ fields: { num_msat: '0' } }, 'refund-wrong-amount'],
     [{ payment: answer('fb'.repeat(32), 'FAILED')() }, 'refund-already-known'],

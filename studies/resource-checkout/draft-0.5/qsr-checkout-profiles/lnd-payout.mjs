@@ -41,9 +41,10 @@ function closedChannels(readFixtureLookup) {
  * Checks a refund invoice of the customer before it is approved. LND pays whatever an invoice asks for, and the journal
  * cannot close a claim with another amount. A `refund-ready` answer holds what the approval and observePayout() need. Save
  * it before the approval. The invoice must live long enough to be paid, and not so long that a failed refund blocks the claim.
+ * An ordinary LND invoice lives for one day, so the limit leaves an hour for a customer's clock that runs ahead.
  */
 export function checkLndFixtureRefundInvoice({
-  paymentRequest, owedMsat, readFixtureLookup, clock, minLifetimeMs = 300_000, maxLifetimeMs = 86_400_000,
+  paymentRequest, owedMsat, readFixtureLookup, clock, minLifetimeMs = 300_000, maxLifetimeMs = 90_000_000,
 }) {
   // The customer supplies this text, and it becomes a part of the path. QR codes often hold it in capitals.
   if (typeof paymentRequest !== 'string' || !/^(ln[a-z0-9]+|LN[A-Z0-9]+)$/.test(paymentRequest)) {
@@ -83,7 +84,7 @@ export function checkLndFixtureRefundInvoice({
  * nodes stays invisible.
  *
  * The reader remembers when it first saw a failure. Keep one reader for as long as a refund is open. A new one starts to
- * count again.
+ * count again, so a job that creates one for every look never records a failure.
  */
 export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clock }) {
   if (typeof journal?.observeCompensation !== 'function' || typeof readFixtureLookup !== 'function' || typeof clock !== 'function') {
