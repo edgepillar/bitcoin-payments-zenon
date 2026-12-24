@@ -2,7 +2,7 @@
 
 ## Draft 0.5.1 stop rule
 
-- Fix when the paid receive card stops, before any answer to the open question was evaluated. Until now only the conditions for going on were written down. The recommendation is due on 10 January 2027.
+- Fix when the paid receive card stops, before any answer to the open question was evaluated. Until now only the conditions for going on were written down. Without a reported need the card stops on 10 January 2027. Otherwise it stops on 24 January, unless the gate for going on is met.
 
 ## Draft 0.5.1 refund rules in code
 
