@@ -63,7 +63,7 @@ A momentum took 11 seconds on average until 14 November and has taken 15 since t
 ## What follows for the study
 
 - **Pilot:** the [plan](../docs/experiment-plan.md#a-bounded-feasibility-pilot) wants at least ten paying participants within 30 days. In the last 30 days five accounts were sent ZNN by another account, and 37 fall under the wider reading. Ten payers look out of reach at that level. Earlier months were busier, with up to 27 and 210 accounts, so the count should be repeated before a final decision on a pilot.
-- **Interviews:** they stay useful, because only people can describe a need that never reaches the chain.
+- **Interviews:** they stay useful, because only people can describe a need that never reaches the chain. A [rule written before the first answer was evaluated](draft-0.5-discovery-appendix.md#when-the-card-stops) says which answers would keep the card alive and when it stops.
 - **Development:** more work on this checkout should wait for such a need or for a much busier network. The Lightning recovery cases are useful without the card.
 
 ## Limits

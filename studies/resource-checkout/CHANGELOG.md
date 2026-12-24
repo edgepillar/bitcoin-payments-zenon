@@ -1,5 +1,9 @@
 # Changelog
 
+## Draft 0.5.1 stop rule
+
+- Fix when the paid receive card stops, before any answer to the open question was evaluated. Until now only the conditions for going on were written down. The recommendation is due on 10 January 2027.
+
 ## Draft 0.5.1 refund rules in code
 
 - Check a refund invoice before it is approved. LND pays whatever an invoice asks for, so a wrong amount used to cost money and leave a claim that the journal could not close. The check also refuses a reusable (AMP) invoice, one that LND already knows, and one that expires too soon or too late.

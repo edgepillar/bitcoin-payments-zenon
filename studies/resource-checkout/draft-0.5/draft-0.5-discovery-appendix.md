@@ -89,3 +89,25 @@ Measure execution capacity, fees, liquidity, support, compensation and exposure 
 The pinned dev side-chain path refuses a local rollback greater than 30 momentums. The fixture journal states [what an operator does after a rollback](README.md#after-a-rollback). A live operator still needs an explicit observation and recovery policy for the selected binary and chain. The open maintenance backport PR #345 documents auto-receive panic handling. Before accepting funded stock, qualify continued receive processing and the alert-and-hold procedure when receipts stall on the chosen node build. Issue #239 is the closed side-chain handling record. [Local rollback guard](https://github.com/zenon-network/go-zenon/blob/6aec2bdc84a7f5dcfa0ce20ba7064515e3bf94bc/protocol/chain_bridge.go#L479-L486), [auto-receive backport](https://github.com/zenon-network/go-zenon/pull/345), [side-chain issue](https://github.com/zenon-network/go-zenon/issues/239)
 
 The [mainnet count](draft-0.5-mainnet-usage.md#what-follows-for-the-study) shows so few receive tasks that the planned pilot looks out of reach. Repeat it before planning one. Use two weeks and three person-days for up to ten customer and three provider interviews on the same card. Advance only when at least three customers with an unmet original need choose the exact offered terms and two independently controlled providers can state deliverable inventory. Preserve adequate free routes, declines and unknowns in the counts. If the discovery and operator gates pass, compare confirmed wallet credit for the same original send by the card's ten-minute deadline. In an offer comparison, use all assigned tasks per arm as the denominator, including free-route users and incomplete outcomes. Report invoice settlement, verified fusion and wallet credit separately. Ask for the funding category voluntarily and retain unknowns. Review elapsed recovery time, unresolved inventory and margin by provider. [Interview protocol](draft-0.5-discovery-interview-guide.md), [Prior experiment plan](../docs/experiment-plan.md)
+
+### When the card stops
+
+The paragraph above says when the study may go on. This rule says when it stops. It was written on 24 December 2026, before any answer to the [open question](https://github.com/edgepillar/bitcoin-payments-zenon/issues/16) was evaluated, so that the answers cannot shape it. The study gives its recommendation on 10 January 2027.
+
+An answer counts as an unmet need only if the person
+
+1. names an own task on Zenon that needed Plasma,
+2. says that it did not work by the time it mattered, or that they gave up, and
+3. says why free Plasma, their own QSR and proof of work did not help.
+
+Interest in the idea, guesses about other people and wishes for a lower price do not count. Each person counts once.
+
+| Unmet needs by 10 January | Recommendation |
+| --- | --- |
+| None, or no answers at all | Stop the paid receive card. No pilot, and no more work on its checkout. |
+| One or two | Interview these people with the [guide](draft-0.5-discovery-interview-guide.md). No pilot and no new code. If there are still fewer than three on 31 January, stop as above. |
+| Three or more | Interview them with the card. The gate above then decides whether a pilot is planned. |
+
+- **Silence is weak evidence on its own,** because the question reaches few people. It is enough here, because the [mainnet count](draft-0.5-mainnet-usage.md) points the same way.
+- **The [agent card](draft-0.5-discovery-offer-agent.md) follows the same rule,** counted separately.
+- **A stop ends the card, not the findings.** The mainnet count, the [LND trial](draft-0.5-lnd-regtest.md) and the recovery cases stay published. Three unmet needs, or a later count with clearly more receive tasks than the busiest month of this one, would open the question again.
