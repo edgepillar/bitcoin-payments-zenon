@@ -465,6 +465,7 @@ test('v13 provider database upgrades to v29 and retains its original guarded set
       DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
       DROP TABLE partial_payouts;
+      DROP TABLE payout_decisions;
       DROP TABLE later_payments;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;

@@ -75,7 +75,7 @@ jobs:
           for file in lnd-{same-second,same-second-expiry,unpaid,canceled,pending-duplicate,retained,collected,later,later-excess,later-kept} provider-vm-replay \
             lnd-regtest-{no-invoice,exact,two-parts,below-price,excess,above-double,after-quote-expiry,unpaid,one-part-missing} \
             lnd-regtest-{hold-canceled,part-lost,part-lost-price-kept,all-lost,claimed-on-chain} \
-            lnd-payout-{status,unknown,mismatch,failed,twice,partial,channel,again} \
+            lnd-payout-{status,unknown,mismatch,failed,twice,partial,channel,again,arrived} \
             lnd-core-{invoice,overpaid,excess,window,conflict,late,timeout,unresolved,lateness,skew,behind,payout,failed,upgrade,reasons,later,partial,corrected,smallest,smallest-none,v26} \
             zenon-controls-{ceiling,unsigned,authority,frontier-only,task-price,shortfall,buyer,upgrade} \
             guards-{admission,blind,signing,replaced,kept,kept-ordinary,reclaim,returns,overtaken,unopened} \

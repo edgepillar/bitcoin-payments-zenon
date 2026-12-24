@@ -3,9 +3,9 @@
   "base_tree": "85764fd25b7b2988ceef22abb7fad4b26170caea",
   "files": [
     {
-      "bytes": 7327,
+      "bytes": 7335,
       "path": ".github/workflows/verify.yml",
-      "sha256": "cc807de8130f22a40e899a9d53221696b38d5b53d2ebd03c1f0d76956c0654a6"
+      "sha256": "f3a614b2cc2a749ea16d3617ccd85485074fe67b7159a755887051554d20f93b"
     },
     {
       "bytes": 1053,
@@ -18,9 +18,9 @@
       "sha256": "e5580b832e4485a10f82f3e39af5f0f67fd7ebaa398f7795b228ddeef9b4f0fd"
     },
     {
-      "bytes": 40049,
+      "bytes": 40888,
       "path": "studies/resource-checkout/draft-0.5/README.md",
-      "sha256": "23ab2476badb359f4407dc45a395a005672ac5efab2f3cc7226ed2fb22f36087"
+      "sha256": "a9cc2e81cc0062318def5b2cbc207e0fb75e021e7d51be92a44db91094c9b423"
     },
     {
       "bytes": 21746,
@@ -53,9 +53,9 @@
       "sha256": "fec0d1fe0b358d4101009c021b7d0f8ef02f44a58d32c2f6539717f825c3760d"
     },
     {
-      "bytes": 8374,
+      "bytes": 8375,
       "path": "studies/resource-checkout/draft-0.5/evidence.json",
-      "sha256": "d13f1df3990fa3aece9ef09873827bb88e3db9468f9c10c2933b0ad4bae92a6a"
+      "sha256": "28bb3091727303f6df4f889c7bd4840056770b8342d9744da12c502a7f48d94b"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/fixtures/lnd-regtest.json",
@@ -93,24 +93,24 @@
       "sha256": "f1017331c97f3cf37316db27d08630fe89a55de1319d9ee304872c3ecad4ae3a"
     },
     {
-      "bytes": 46908,
+      "bytes": 49281,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-histories.test.mjs",
-      "sha256": "1a43601f565d68309b75089d14a8b51ccf173a500802c2abc8eeaa59b6a48601"
+      "sha256": "4c1986d81e2672a176bb8016dc03e9523f7e496c6c3cd0534428a77061f76067"
     },
     {
-      "bytes": 10063,
+      "bytes": 10098,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-replicas.test.mjs",
-      "sha256": "69b791359dea8e3a802655bc63d96a2ddfc272e73a5394254ed7f26211815bc5"
+      "sha256": "2611b83e1e74db72c2c8c9930496d123bd58c92d1a467c691c24c136e66b5053"
     },
     {
-      "bytes": 53646,
+      "bytes": 53675,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal-superseded.test.mjs",
-      "sha256": "b7fcb1da163d98cdccb16c3ccbd43d557076710c30295bd5f8202deb66aa6c2a"
+      "sha256": "afd384a7781ed4b61026c49f2b873e94efdfc0438e46f1773640bad26ed41b10"
     },
     {
-      "bytes": 125351,
+      "bytes": 127243,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/journal.mjs",
-      "sha256": "5dbf5fbcab2ed089ef4eb8edeb562fd84c6bfe751f6befc2dd3319953ae54f52"
+      "sha256": "edc289c5e56b4d5438d50eb26bc5ee9ad585e8e92062d56b626c798fadb24cf4"
     },
     {
       "bytes": 8046,
@@ -148,9 +148,9 @@
       "sha256": "2617738a65e6f107b5928d083a9b76583f8bc999b90b550e33dc1f86728d422f"
     },
     {
-      "bytes": 27765,
+      "bytes": 27800,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-journal/zenon-plasma-controls.test.mjs",
-      "sha256": "934bb3a58bee762f19d4c8740186fa329f5d5a99cd77e1e3468be00a8da114f5"
+      "sha256": "e5e41febf885f305b4c7b2b394d846b463561ba8d33ba71a89f9601bd8094f70"
     },
     {
       "bytes": 11004,
@@ -178,9 +178,9 @@
       "sha256": "aa4d87ff60eef13a03de10bce37bc3656ae8d781499ff7fe1e42ef143b2ed0b9"
     },
     {
-      "bytes": 48168,
+      "bytes": 52110,
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-checkout-core.test.mjs",
-      "sha256": "7072e94bd82cbf4d19b567592d81b0a94d53c6078614fbb080485def8e18a210"
+      "sha256": "0376873e96441bf816cdf1cf27909303fb5790441017a240e596a9523ae7a71b"
     },
     {
       "bytes": 4485,
@@ -194,13 +194,13 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.mjs",
-      "bytes": 10752,
-      "sha256": "be4a34c55e1df7b15d5950d1b6c905fc0101064166fd00327a55af0c99d8285d"
+      "bytes": 10927,
+      "sha256": "a40293978288c8aa7304db938ce5fd551b5dd35c897c154940b1165e7fb8e35b"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-payout.test.mjs",
-      "bytes": 19141,
-      "sha256": "353c89d36499260d8f1b991a0ada1bb77e40253c12624a72ce08c93ede55c454"
+      "bytes": 21258,
+      "sha256": "2de9267cf1fc1261a3096558269b1f9f01b7f6888a7b026d6170cafd9275c623"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/qsr-checkout-profiles/lnd-regtest.test.mjs",

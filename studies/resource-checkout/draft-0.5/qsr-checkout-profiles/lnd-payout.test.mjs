@@ -160,17 +160,42 @@ test('a refund that lost a part is not confirmed', (t) => {
   assert.equal(parts(part('SUCCEEDED', 11_995), part('FAILED', 5)), 'payout-partly-paid');
   assert.deepEqual([f.owed(), f.paid(), f.journal.readCompensation(orderId).payoutReceiptId], ['12000', '0', null]);
   // The customer confirms what arrived. The rest is refunded with a new approval.
-  const { collectedMsat, receiptId } = f.read(approval, answer(preimage, 'SUCCEEDED', { htlcs: [part('SUCCEEDED', 7_000)] }));
-  assert.equal(collectedMsat, 7_000);
+  const seen = answer(preimage, 'SUCCEEDED', { htlcs: [part('SUCCEEDED', 7_000)] });
+  const { collectedMsat, receiptId, recordedMsat } = f.read(approval, seen);
+  assert.deepEqual([collectedMsat, recordedMsat], [7_000, undefined]);
   f.journal.recordPartialPayout(orderId, { payoutId: approval.payoutId, receiptId, collectedMsat, decisionId: 'fixture-payout-decision' });
   assert.deepEqual([f.owed(), f.paid()], ['5000', '7000']);
-  // LND can still call this refund failed, and that no longer matters.
+  // From now on the operator's word counts, whatever LND says. Only a refund that is sent again is a conflict.
   f.failFirstIsKnown(approval, preimage);
+  const { status: again, ...amounts } = f.read(approval, answer(preimage, 'SUCCEEDED'));
+  assert.deepEqual([again, amounts.recordedMsat, amounts.collectedMsat], ['payout-partly-paid', 7_000, 12_000]);
+  assert.deepEqual([f.owed(), f.paid()], ['5000', '7000']);
+  assert.equal(f.observe(approval, answer(preimage, 'IN_FLIGHT')), 'payout-conflict');
   const second = 'fc'.repeat(32);
   const rest = f.approve(2, second, { amountMsat: 5_000 });
   const paid = { value_msat: '5000', htlcs: [part('FAILED', 5_000), part('SUCCEEDED', 2_000), part('SUCCEEDED', 3_000)] };
   assert.equal(f.observe(rest, answer(second, 'SUCCEEDED', paid)), 'payout-confirmed');
+  assert.equal(f.observe(rest, answer(second, 'IN_FLIGHT', { value_msat: '5000' })), 'payout-in-flight');
   assert.deepEqual([f.owed(), f.paid()], ['0', '12000']);
+});
+
+test('a refund that arrived although it was recorded as failed can be recorded until another one is approved', (t) => {
+  const f = claim(t, 'arrived');
+  const [first, second] = ['fb'.repeat(32), 'fc'.repeat(32)];
+  const refused = f.approve(1, first);
+  f.failFirst(refused, first);
+  assert.equal(f.observe(refused, answer(first, 'FAILED')), 'payout-failed');
+  const partly = answer(first, 'SUCCEEDED', { htlcs: [part('SUCCEEDED', 7_000)] });
+  assert.equal(f.observe(refused, partly), 'payout-partly-paid');
+  assert.equal(f.observe({ ...refused, payoutId: lndFixturePaymentId(sha256(second)) }, answer(second, 'SUCCEEDED', { htlcs: [] })), 'payout-conflict');
+  f.journal.recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat: amountMsat + 1_000 });
+  assert.equal(f.observe(refused, answer(first, 'SUCCEEDED')), 'payout-confirmed');
+  // Recorded parts that add up to the whole refund are reported like any other paid refund.
+  const again = f.approve(2, second, { reason: 'paid-again', amountMsat: 1_000 });
+  const small = (status, amount) => answer(second, status, { value_msat: '1000', htlcs: [part(status, amount)] });
+  f.journal.recordPartialPayout(orderId, { payoutId: again.payoutId, receiptId: lndFixturePaymentId(second), collectedMsat: 400, decisionId: 'fixture-small' });
+  f.journal.observeCompensation(orderId, { ...again, state: 'confirmed', receiptId: lndFixturePaymentId(second) });
+  assert.deepEqual([f.observe(again, small('SUCCEEDED', 400)), f.owed(), f.paid()], ['payout-confirmed', '0', '13000']);
 });
 
 test('a refund of a later payment goes through the same reader', (t) => {

@@ -115,7 +115,7 @@ A call that starts an operation names the reason when it refuses. `beginFulfillm
 
 After a crash during a write, open the journal once before reading a report. The report uses a read-only connection, which cannot roll the interrupted write back.
 
-`reserved`, `released`, `recovered` and `compensated` need no other step for the order itself. `compensationPaid` adds up all money that customers collected, and counts the claims that are closed. `expireQuote()` or the next quote releases an expired reservation, and `recordCanceledInvoice()` releases one whose invoice can no longer be paid.
+`reserved`, `released`, `recovered` and `compensated` need no other step for the order itself. `compensationPaid` adds up all money that customers collected as refunds. Its count holds the closed claims, except later payments that were closed by recorded parts alone. `expireQuote()` or the next quote releases an expired reservation, and `recordCanceledInvoice()` releases one whose invoice can no longer be paid.
 
 ### Failed payouts
 
@@ -126,13 +126,13 @@ Record a failure only when the payout can never succeed. The [refund reader](qsr
 | Answer of the reader | Meaning and next step |
 | --- | --- |
 | `payout-confirmed` | The customer collected the approved amount, and the preimage fits. The claim is closed. |
-| `payout-partly-paid` | LND reports `SUCCEEDED`, but a part failed, for example when its channel closed. The customer may still have collected that part, so nothing is recorded. [Ask what arrived](#refunds-that-arrived-in-part). |
+| `payout-partly-paid` | LND reports `SUCCEEDED`, but a part failed, for example when its channel closed. The customer may still have collected that part, so nothing is recorded. [Ask what arrived](#refunds-that-arrived-in-part). Once that is recorded, the answer carries it as `recordedMsat`. |
 | `payout-in-flight` | Wait. Only the `status` of the payment counts, never its `failure_reason`. A refund that ran into its time limit can still succeed, and then [LND shows both](draft-0.5-lnd-regtest.md#refunds). |
 | `payout-failed-waiting` | LND reports `FAILED`, so [no HTLC is in flight and none was settled](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L206-L230). But LND [allows a failed payment to be tried again](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/payments/db/payment_status.go#L75-L77). Never do that. No other refund can be approved until one minute after the invoice has expired and one minute after the reader first saw the failure. Keep the same reader for that time. A job that creates a new one for every look never gets further. |
 | `payout-failed` | The failure is recorded, and the claim is open for one new approval. The customer can still have been paid if a channel between other nodes closed, which the provider's node does not show. The provider then pays only once. If the customer reports that, [record it](#refunds-that-arrived-in-part) before another refund is approved. |
 | `payout-failed-channel-closed` | A channel of the node closed since the refund invoice was checked, so the customer [may have been paid](draft-0.5-lnd-regtest.md#refunds) although LND reports a failure. Nothing is recorded. [Ask what arrived](#refunds-that-arrived-in-part). |
 | `payout-unknown` | LND does not know the payment. A request can still be on its way, or the payment was deleted from LND, which must never happen. Only if it is certain that the refund was never sent, wait until one minute after its invoice has expired and record the failure with `observeCompensation()`. |
-| `payout-conflict` | A refund that is not the open one was paid or is on its way, or LND reports a paid one as failed. Stop and compare LND's payments with the journal. The customer may be paid twice. |
+| `payout-conflict` | A refund that is not the open one was paid or is on its way, or LND reports a paid one as failed. Stop and compare LND's payments with the journal. The customer may be paid twice. Do not approve another refund before that is clear. If a former refund arrived and less is still owed than it paid, record only what is still owed with `recordPartialPayout()`. This closes the claim, and the surplus is a loss that the journal does not show. |
 | `invalid-observation` | The answer does not fit the approval, for example because the refund invoice asked for another amount. Nothing is recorded, and the claim stays open for the operator. |
 
 Check the refund invoice with `checkLndFixtureRefundInvoice()` before `beginCompensation()`. It refuses another amount, a reusable (AMP) invoice, one that LND already knows, and one that expires in less than five minutes or more than 25 hours. Its answer holds the `payoutId` for the approval, and the `invoiceExpiresAt` and `closedChannels` that the reader needs. The journal does not store the last two, so save them and the invoice before `beginCompensation()`. If they are lost, see [what to set up](draft-0.5-lnd-regtest.md#what-an-operator-has-to-set-up).
@@ -144,12 +144,19 @@ LND cannot say for certain what a customer collected once a channel closed. Wait
 | The customer collected | Record |
 | --- | --- |
 | Nothing | The failure, with `observeCompensation()` and the state `failed`. |
-| A part | The amount, with `recordPartialPayout()`. The rest stays owed and can be approved once more. |
+| A part | The amount, with `recordPartialPayout()` and a new `decisionId`. The rest stays owed and can be approved once more. |
 | Everything | The payout as `confirmed`, with `observeCompensation()`. |
 
 Both of the last two need a `receiptId`. It is the preimage of the refund, encoded with `lndFixturePaymentId()`. The reader returns it if LND knows it. Otherwise ask the customer for it, and check that its SHA-256 is the payment hash.
 
-A recorded outcome can turn out to be wrong. A refund that was recorded as failed can still have arrived, and more or less can have arrived than was recorded. Record what is true with the same two functions and, for a part, a new `decisionId`. The journal takes it from what is owed. That works only until another refund of the claim is approved, because the amount of an approved refund is fixed. After that the journal reports a conflict. If the other refund fails, the first one can be recorded again.
+Once a part is recorded, the operator's word counts, whatever LND says about this refund.
+
+A refund that was recorded as failed or in part can turn out to be wrong. Record what is true:
+
+- **More or less arrived:** use `recordPartialPayout()` with a new `decisionId`, or `confirmed` if it was everything.
+- **Nothing arrived, although a part was recorded:** use `recordPartialPayout()` with the amount 0. The refund then counts as failed.
+
+This works only while no other refund of the claim is approved, because the amount of an approved refund is fixed. Otherwise the journal reports a conflict. If the other refund fails, the first one can be recorded again. A refund that was confirmed cannot be corrected, and neither can one whose rest was already paid. If less arrived than such a record says, the journal has no place for the difference, so note it and pay it by hand.
 
 ### Open design limits
 
@@ -191,7 +198,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Exposure | Five cases with SQLite disabled cover verified duration, unresolved lower bounds, journal release, invalid traces and CLI refusal. |
 | LND lookup | Eight cases cover the creation second, a stale second, exact millisecond validation, SQLite reopen, first observation at expiry, unpaid, pending and canceled invoices, pending duplicates, canceled invoices that kept part or all of the price, and a second payment after the settlement. |
 | Recorded LND answers | Fifteen cases replay what real LND nodes answered in the [regtest trial](draft-0.5-lnd-regtest.md): paid, split, late, excess, unpaid and canceled invoices, payments that lost a part after the preimage was released, and the refunds of four claims. |
-| LND refunds | Nine cases cover the refund of a later payment, the check of a refund invoice, a failure beside a closed channel, paid, failed, unknown and unfinished refunds, a success beside the reason of a failure, a success that lost a part, a failed refund whose invoice can still be paid, answers that do not fit the approval, and refunds that were paid after a recorded failure or beside another one. |
+| LND refunds | Ten cases cover the refund of a later payment, one that arrived although it was recorded as failed, the check of a refund invoice, a failure beside a closed channel, paid, failed, unknown and unfinished refunds, a success beside the reason of a failure, a success that lost a part, a failed refund whose invoice can still be paid, answers that do not fit the approval, and refunds that were paid after a recorded failure or beside another one. |
 | Lightning checkout accounting | Twenty cases cover invoice constraints, overpayment within and beyond the BOLT 4 bound, payment windows, approved time conflicts, expiry, timeout, claims beside unresolved or late work, clock skew in both directions, compensation identities, failed and partial payouts, later payments and their refunds, corrected outcomes, the smallest refund, and SQLite upgrades from v12, v18 and v26. |
 | Zenon Plasma controls | Nine cases cover price ceilings and recovery, task price rounding and lot limits, timeout of a Fuse that never received signing authority, retained holds and repeatable publication once it did, holds when it is not recorded, priced task checks, settled invoice replay after a delivery shortfall, buyer receive and reconciliation, and provider schema upgrade. |
 | Journal guards | Eight cases cover quote admission and its limits, required readers, blocks that are replaced before signing, single-use signing grants and payloads, reclaim eligibility, return identity reuse, a process that another version overtakes, and observer agreement. |
@@ -201,7 +208,7 @@ The linked replay uses the supplied [normalized Go transcript](fixtures/provider
 | Linked SQLite replay | One case exercises the original commitment and the changed receive frontier using the supplied Go transcript. |
 | Provider VM | One manually runnable Go mock case with pinned source and separate toolchain requirements. |
 
-The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 116 Node cases on pushes and pull requests. A last step compares the number of passed cases with the [recorded count](evidence.json) and refuses a test file without any test, so a suite cannot drop out unnoticed. Every run also explores 64 random histories on new seeds. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
+The [verification workflow](../../../.github/workflows/verify.yml) checks both manifests and both discovery offer pins, and runs all 117 Node cases on pushes and pull requests. A last step compares the number of passed cases with the [recorded count](evidence.json) and refuses a test file without any test, so a suite cannot drop out unnoticed. Every run also explores 64 random histories on new seeds. It derives each offer pin from the card's exact bytes and checks it against the expected digest. The workflow pins Node.js 22.23.5 and prepares empty scratch files for the SQLite cases. The SQLite suite permits the exact built-in SQLite notice. All other Node warnings fail the check.
 
 | Component | Coverage boundary |
 | --- | --- |

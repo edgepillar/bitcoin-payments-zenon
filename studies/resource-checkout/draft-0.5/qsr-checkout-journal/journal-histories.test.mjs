@@ -14,7 +14,7 @@ import { createSyntheticAgreementReader } from './synthetic-zenon-observations.m
 // the model may need other ones.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-const packagedSeeds = [3001, 3162, 3291, 3180, 3005, 3022, 3007, 3088, 3105, 3090, 3011, 3156, 3013, 3014, 3063, 3016];
+const packagedSeeds = [4001, 4002, 4323, 4100, 4181, 4006, 4039, 4024, 4361, 4042, 4075, 4092, 4029, 4014, 4063, 4016];
 const offset = process.env.JOURNAL_HISTORY_OFFSET;
 const seedOf = (number) => (offset === undefined ? packagedSeeds[number - 1] : Number(offset) + number);
 const steps = 90;
@@ -37,7 +37,7 @@ const refusals = new RegExp(['account held', 'admission refused', 'no time for d
   'out of date'].join('|'));
 const weights = {
   quote: 4, settle: 4, cancelInvoice: 1, begin: 5, replace: 2, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
-  payAgain: 2, refundAgain: 3, arrive: 2, supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
+  payAgain: 2, refundAgain: 3, arrive: 2, correct: 2, supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
 };
 const plan = Object.entries(weights).flatMap(([name, weight]) => Array(weight).fill(name));
 
@@ -222,11 +222,38 @@ function createHistory(path, seed, terms) {
     if (claim.amountMsat === 1 || !chance(2 * fault)) return null;
     const collectedMsat = 1 + Math.floor(random() * (claim.amountMsat - 1));
     const part = { payoutId: claim.payoutId, receiptId: id('receipt'), collectedMsat, decisionId: id('decision') };
+    keep(orders.find(({ orderId }) => orderId === claim.orderId), claim, part);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       journal = pick(replicas);
       assert.equal(journal.recordPartialPayout(claim.orderId, part).collectedMsat, collectedMsat);
     }
     return collectedMsat;
+  }
+
+  // A recorded part, with every decision about it.
+  const keep = (order, claim, part) => { order.parts = [...(order.parts ?? []), { claim, ...part, decisions: part.decisionId ? [part] : [] }]; };
+  // An operator learns that another amount arrived, or nothing.
+  function correct(order) {
+    const part = pick(order.parts);
+    const { claim, receiptId, collectedMsat: before } = part;
+    const again = claim.reason === 'paid-again';
+    const owes = again ? order.again.owed : owed(order, journal.readOrder(order.orderId));
+    const collectedMsat = pick([0, before, claim.amountMsat, Math.floor(random() * (claim.amountMsat + 1))]);
+    const decision = { payoutId: claim.payoutId, receiptId, collectedMsat, decisionId: id('decision') };
+    const tell = () => journal.recordPartialPayout(order.orderId, decision);
+    if ((again ? order.again : order).approval !== undefined || collectedMsat - before > owes) {
+      assert.throws(tell, (error) => error instanceof PayoutConflictError);
+      return;
+    }
+    assert.equal(tell().collectedMsat, collectedMsat);
+    // The replies to older decisions were lost, so somebody repeats one.
+    if (part.decisions.length > 0) assert.throws(() => journal.recordPartialPayout(order.orderId, pick(part.decisions)), /was replaced/);
+    order.corrected = true;
+    if (again) Object.assign(order.again, { owed: owes + before - collectedMsat, closed: order.again.closed + collectedMsat - before });
+    else order.returnedMsat += collectedMsat - before;
+    order.parts = order.parts.filter((other) => other !== part);
+    if (collectedMsat === 0) lose(order, claim);
+    else order.parts.push({ ...part, collectedMsat, decisions: [...part.decisions, decision] });
   }
 
   // A refund that was recorded as failed can still turn out to have arrived.
@@ -240,9 +267,10 @@ function createHistory(path, seed, terms) {
     const all = chance(0.5) || claim.amountMsat === 1;
     const collectedMsat = all ? claim.amountMsat : 1 + Math.floor(random() * (claim.amountMsat - 1));
     const receiptId = id('receipt');
+    const part = { payoutId: claim.payoutId, receiptId, collectedMsat, ...(all ? {} : { decisionId: id('decision') }) };
     const tell = () => (all
       ? journal.observeCompensation(order.orderId, { ...claim, state: 'confirmed', receiptId })
-      : journal.recordPartialPayout(order.orderId, { payoutId: claim.payoutId, receiptId, collectedMsat, decisionId: id('decision') }));
+      : journal.recordPartialPayout(order.orderId, part));
     if (approved || collectedMsat > owes) {
       assert.throws(tell, (error) => error instanceof PayoutConflictError);
       return;
@@ -250,6 +278,8 @@ function createHistory(path, seed, terms) {
     assert.equal(tell().payoutReceiptId, receiptId);
     order.lost = order.lost.filter((other) => other !== claim);
     order.arrived = true;
+    // A refund that pays its claim exactly is the approved one again. Any other one is recorded as a part.
+    if (!all || collectedMsat !== owes) keep(order, claim, part);
     if (again) Object.assign(order.again, { owed: owes - collectedMsat, closed: order.again.closed + collectedMsat });
     else if (all && collectedMsat === owes) {
       const { approvalId, payoutId, destination } = claim;
@@ -579,6 +609,7 @@ function createHistory(path, seed, terms) {
       if (!waits) again.owed += missing;
     }),
     arrive: () => act(({ lost }) => lost?.length > 0, arrive),
+    correct: () => act(({ parts }) => parts?.length > 0, correct),
     refundAgain: () => act(({ again }) => again?.owed > 0, (order) => {
       const { again } = order;
       const started = again.approval !== undefined;
@@ -628,6 +659,9 @@ function createHistory(path, seed, terms) {
         assert.equal(inventory, 'released', 'a superseded Fuse kept its lot');
       } else if (started && !order.recovered) {
         assert.equal(inventory, 'committed', 'a lot was freed although its Fuse may exist');
+      }
+      if (liability === 'overpaid' && job === 'delivered') {
+        assert.ok(order.paid - price >= (terms.minRefundMsat ?? 0), 'an excess below the smallest refund has a claim');
       }
       if (liability === 'delivery-timeout') {
         assert.ok(now >= order.deadline, 'a claim was recorded before its deadline');
@@ -765,6 +799,7 @@ test('the packaged histories reach every kind of claim, recovery and superseded 
   assert.ok(reached.some(({ returnedMsat, refunded }) => returnedMsat && refunded), 'no rest of a partial refund was approved');
   assert.ok(reached.some(({ again }) => again?.partial && again.owed === 0), 'no refund of a later payment was completed in parts');
   assert.ok(reached.some(({ arrived }) => arrived), 'no refund that was recorded as failed arrived after all');
+  assert.ok(reached.some(({ corrected }) => corrected), 'no recorded part was corrected');
   // Rollbacks moved a recorded Fuse, removed a delivered one and undid a recorded return, alone or with its cancellation.
   assert.ok(reached.some(({ moved }) => moved));
   assert.ok(delivered.some(({ superseded }) => superseded.includes('Fuse')));

@@ -440,6 +440,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
       DROP TABLE partial_payouts;
+      DROP TABLE payout_decisions;
       DROP TABLE later_payments;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
@@ -493,6 +494,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
       DROP TABLE canceled_invoices;
       DROP TABLE failed_payouts;
       DROP TABLE partial_payouts;
+      DROP TABLE payout_decisions;
       DROP TABLE later_payments;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
@@ -563,7 +565,7 @@ test('money that arrives after the settlement is owed beside the order and refun
   assert.throws(() => f.journal.beginCompensation({ ...second, amountMsat: 7_000 }), /does not match/);
   assert.equal(f.journal.beginCompensation(second).executionAuthorized, true);
   assert.deepEqual([intent, second].map(({ payoutId }) => f.journal.readPayoutStatus(orderId, payoutId)),
-    [{ status: 'partly-paid', replaceable: false }, { status: 'open', replaceable: false }]);
+    [{ status: 'partly-paid', replaceable: false, collectedMsat: 6_000, amountMsat: 6_000 }, { status: 'open', replaceable: false }]);
   assert.equal(f.journal.readPayoutStatus(orderId, 'fixture-unknown-payout'), null);
   for (const attempt of ['first', 'repeated']) assert.equal(confirm(f, second), orderId + '-receipt', attempt);
   assert.throws(() => f.journal.observeCompensation(orderId, { ...second, state: 'failed' }), /confirmed payout cannot fail/);
@@ -603,8 +605,9 @@ test('a refund that arrived in part leaves the rest owed for one new approval', 
   assert.throws(() => record(), /no unresolved payout/);
   f.journal.beginCompensation(first);
   assert.throws(() => record({ payoutId: 'fixture-other-payout' }), /no unresolved payout/);
-  for (const collectedMsat of [12_000, 12_001]) assert.throws(() => record({ collectedMsat }), /arrived in full is confirmed/);
-  assert.throws(() => record({ collectedMsat: 0 }), /safe integer/);
+  for (const collectedMsat of [0, 12_000, 12_001]) assert.throws(() => record({ collectedMsat }), /in full or not at all/);
+  assert.throws(() => record({ collectedMsat: -1 }), /safe integer/);
+  assert.throws(() => record({ receiptId: undefined }), /synthetic fixture ID/);
   for (const fields of [{ decisionId: first.approvalId }, { receiptId: first.payoutId }, { decisionId: part.receiptId }]) {
     assert.throws(() => record(fields), /already in use/);
   }
@@ -613,14 +616,22 @@ test('a refund that arrived in part leaves the rest owed for one new approval', 
   f.reopen();
   assert.deepEqual(record(), recorded);
   for (const fields of [{ collectedMsat: 6_000 }, { receiptId: 'fixture-other-receipt' }]) {
-    assert.throws(() => record(fields), /conflicts with the original record/);
+    assert.throws(() => record(fields), /conflicts with the record or was replaced/);
   }
   // More arrived later, for example from the chain. A new decision corrects the amount in either direction.
-  for (const [decisionId, collectedMsat] of [['fixture-more', 9_000], ['fixture-less', 6_999], [part.decisionId, 7_000]]) {
+  const amounts = [['fixture-more', 9_000], ['fixture-less', 6_999], ['fixture-same', 6_999], ['fixture-last', 7_000]];
+  for (const [decisionId, collectedMsat] of amounts) {
     assert.throws(() => record({ decisionId, collectedMsat, receiptId: 'fixture-other-receipt' }), /already in use/);
     assert.equal(record({ decisionId, collectedMsat }).collectedMsat, collectedMsat);
     assert.deepEqual(owedAndPaid(f), [1, String(12_000 - collectedMsat), 0, String(collectedMsat)]);
   }
+  // A late repeat of an older decision does not undo a newer one, not even with the same amount.
+  assert.throws(() => record(), /was replaced/);
+  assert.throws(() => record({ decisionId: 'fixture-more', collectedMsat: 9_000 }), /was replaced/);
+  assert.equal(record({ decisionId: 'fixture-last' }).decisionId, 'fixture-last');
+  // LND cannot take back what an operator recorded.
+  assert.throws(() => f.journal.observeCompensation(orderId, { ...first, state: 'failed' }), /corrected with recordPartialPayout/);
+  assert.equal(f.journal.observeCompensation(orderId, { ...first, state: 'in-flight' }).collectedMsat, 7_000);
   assert.throws(() => record({ decisionId: 'fixture-too-much', collectedMsat: 12_001 }), /more than was approved/);
   assert.deepEqual([f.journal.readOrder(orderId).returnedMsat, ...owedAndPaid(f)], [7_000, 1, '5000', 0, '7000']);
 
@@ -634,9 +645,10 @@ test('a refund that arrived in part leaves the rest owed for one new approval', 
   assert.equal(confirm(f, { ...second, amountMsat: 5_000 }), orderId + '-receipt');
   assert.throws(() => f.journal.recordPartialPayout(orderId, {
     ...part, payoutId: second.payoutId, receiptId: 'fixture-r', collectedMsat: 1, decisionId: 'fixture-d',
-  }), /no unresolved payout/);
+  }), /confirmed payout cannot be corrected/);
   assert.deepEqual(owedAndPaid(f), [0, '0', 1, '12000']);
-  assert.deepEqual(readReconciliation(f.path, { orderId }).order.partialPayouts, [recorded]);
+  assert.deepEqual(readReconciliation(f.path, { orderId }).order.partialPayouts, [{ ...recorded, decisionId: 'fixture-last' }]);
+  assert.throws(() => record({ payoutId: second.payoutId, receiptId: 'fixture-r', decisionId: 'fixture-d', collectedMsat: 1 }), /confirmed payout cannot be corrected/);
 
   // The same holds for the refund of a later payment, and the journal still knows what the invoice collected.
   const collect = (collectedMsat) => f.journal.recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat });
@@ -699,6 +711,7 @@ test('a refund with a wrong outcome is corrected until another one is approved',
   f.reopen();
   assert.equal(confirm(f, first, first.payoutId + '-receipt'), first.payoutId + '-receipt');
   assert.throws(() => confirm(f, first, 'fixture-wrong-receipt'), /conflicts with the stored observation/);
+  for (const amount of [7_000, 12_000]) assert.throws(() => part(first, amount, 'fixture-first-decision'), /conflicts with the record/);
   assert.deepEqual([readReconciliation(f.path, { orderId, includePending: true }).order.stage, ...owedAndPaid(f)], ['compensated', 0, '0', 1, '12000']);
   assert.throws(() => f.journal.beginCompensation(refund('none', 0)), /does not match/);
   conflict(() => confirm(f, second));
@@ -711,6 +724,25 @@ test('a refund with a wrong outcome is corrected until another one is approved',
   conflict(() => confirm(f, first, first.payoutId + '-receipt'));
   assert.deepEqual(owedAndPaid(f), [0, '0', 1, '12000']);
 
+  // Nothing arrived after all, so the refund counts as failed again. No receipt is needed for that.
+  const bare = f.quote('corrected-nothing');
+  f.journal.acceptSettlement(settle(bare, 12_000));
+  const none = approval(bare, 'overpaid', 12_000);
+  f.journal.beginCompensation(none);
+  const say = (collectedMsat, decisionId, fields = { receiptId: 'fixture-bare-receipt' }) =>
+    f.journal.recordPartialPayout(bare.orderId, { payoutId: none.payoutId, collectedMsat, decisionId, ...fields });
+  say(7_000, 'fixture-bare-part');
+  for (const attempt of ['first', 'repeated']) assert.equal(say(0, 'fixture-bare-nothing', {}).collectedMsat, 0, attempt);
+  assert.throws(() => say(0, 'fixture-bare-again', {}), /nothing to correct/);
+  assert.throws(() => say(7_000, 'fixture-bare-part'), /was replaced/);
+  assert.deepEqual([f.journal.readPayoutStatus(bare.orderId, none.payoutId).status, ...owedAndPaid(f)], ['failed', 1, '12000', 1, '12000']);
+  // A part can still be recorded with the same receipt, because it belongs to the same payment.
+  say(5_000, 'fixture-bare-later');
+  assert.throws(() => f.journal.beginCompensation(refund('taken', 7_000, { ...approval(bare, 'overpaid', 7_000), approvalId: 'fixture-bare-part' })), /already in use/);
+  assert.deepEqual(owedAndPaid(f), [1, '7000', 1, '17000']);
+  say(0, 'fixture-bare-last', {});
+  confirm(f, none, 'fixture-bare-receipt');
+
   // The same for a later payment, whose claim goes when nothing is left of it.
   const collect = (collectedMsat) => f.journal.recordLaterPayment(orderId, { paymentId, network, receiver, collectedMsat }).laterPayments;
   collect(20_000);
@@ -718,9 +750,9 @@ test('a refund with a wrong outcome is corrected until another one is approved',
   f.journal.beginCompensation(again);
   part(again, 3_000, 'fixture-again-decision');
   confirm(f, again, again.payoutId + '-receipt');
-  assert.deepEqual([collect(20_000), f.journal.recordedMsat(orderId), ...owedAndPaid(f)], [[], 20_000, 0, '0', 1, '20000']);
+  assert.deepEqual([collect(20_000), f.journal.recordedMsat(orderId), ...owedAndPaid(f)], [[], 20_000, 0, '0', 2, '32000']);
   part(again, 6_000, 'fixture-again-less');
-  assert.deepEqual([f.journal.readLaterPayments(orderId)[0].amountMsat, ...owedAndPaid(f)], [2_000, 1, '2000', 1, '18000']);
+  assert.deepEqual([f.journal.readLaterPayments(orderId)[0].amountMsat, ...owedAndPaid(f)], [2_000, 1, '2000', 2, '30000']);
   // Each identity of a former payout stays used.
   for (const used of [first.approvalId, first.payoutId, first.payoutId + '-receipt', 'fixture-again-less']) {
     assert.throws(() => f.journal.beginCompensation(refund('used', 2_000, { reason: 'paid-again', approvalId: used })), /already in use/);
@@ -732,7 +764,26 @@ test('a refund with a wrong outcome is corrected until another one is approved',
   f.journal.beginCompensation(paid);
   confirm(f, paid, paid.payoutId + '-receipt');
   conflict(() => confirm(f, lost, lost.payoutId + '-receipt'));
-  assert.deepEqual(owedAndPaid(f), [0, '0', 2, '20000']);
+  conflict(() => confirm(f, again, again.payoutId + '-receipt'));
+  assert.deepEqual(owedAndPaid(f), [0, '0', 3, '32000']);
+  // Of the first refund less arrived, or nothing. That opens a new claim for the difference.
+  part(again, 6_000, 'fixture-again-same');
+  part(again, 5_000, 'fixture-again-fewer');
+  assert.deepEqual(f.journal.readLaterPayments(orderId).map(({ number, amountMsat }) => [number, amountMsat]), [[1, 2_000], [2, 1_000]]);
+  part(again, 0, 'fixture-again-nothing');
+  assert.deepEqual([f.journal.recordedMsat(orderId), ...owedAndPaid(f)], [20_000, 1, '6000', 3, '26000']);
+  assert.deepEqual(readReconciliation(f.path, { orderId }).order.failedPayouts.map(({ payoutId, laterPayment }) => [payoutId, laterPayment]).at(-1), [again.payoutId, true]);
+  part(again, 6_000, 'fixture-again-all');
+
+  // A part can be confirmed in full while the claim happens to owe just the approved amount again.
+  collect(26_000);
+  const grown = refund('grown', 6_000, { reason: 'paid-again' });
+  f.journal.beginCompensation(grown);
+  part(grown, 4_000, 'fixture-grown-decision');
+  collect(30_000);
+  assert.deepEqual(f.journal.readLaterPayments(orderId).map(({ number, amountMsat }) => [number, amountMsat]), [[1, 2_000], [2, 6_000]]);
+  confirm(f, grown, grown.payoutId + '-receipt');
+  assert.deepEqual(owedAndPaid(f), [1, '4000', 3, '38000']);
 });
 
 test('an excess below the smallest refund is kept and reported', (t) => {
@@ -771,7 +822,7 @@ test('a v26 journal keeps its claims and refunds and can then record later and p
   const before = owedAndPaid(f);
   f.journal.close();
   const older = new DatabaseSync(f.path);
-  older.exec(`DROP TABLE partial_payouts; DROP TABLE later_payments; ALTER TABLE failed_payouts DROP COLUMN later_payment;
+  older.exec(`DROP TABLE partial_payouts; DROP TABLE payout_decisions; DROP TABLE later_payments; ALTER TABLE failed_payouts DROP COLUMN later_payment;
     UPDATE policy SET terms = json_remove(terms, '$.minRefundMsat'); PRAGMA user_version = 26;`);
   older.close();
   // The report reads the old file without changing it.

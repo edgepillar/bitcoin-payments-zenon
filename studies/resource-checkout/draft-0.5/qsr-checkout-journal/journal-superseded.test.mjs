@@ -54,7 +54,7 @@ function fixture(t, name, terms) {
         legacy.exec(`DROP TABLE settlement_approvals; DROP TABLE canceled_invoices; DROP TABLE failed_payouts;
           ${['fuse', 'cancel', 'receive'].map((step) => `ALTER TABLE ${step}_frontiers DROP COLUMN planned_price;`).join(' ')}`);
       }
-      legacy.exec('DROP TABLE partial_payouts; DROP TABLE later_payments;');
+      legacy.exec('DROP TABLE partial_payouts; DROP TABLE payout_decisions; DROP TABLE later_payments;');
       if (previousVersion >= 24) legacy.exec('ALTER TABLE failed_payouts DROP COLUMN later_payment;');
       // Before v26 the first sight of a return freed its lot.
       legacy.exec(`UPDATE orders SET inventory = 'recovered' WHERE id IN (SELECT order_id FROM returns);

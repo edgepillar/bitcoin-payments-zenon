@@ -122,8 +122,11 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       const known = journal.readPayoutStatus(orderId, payoutId);
       // Money on its way for anything but the open approval would be paid beside it.
       if (state === 'in-flight') return result(['open', 'paid'].includes(known?.status) ? 'payout-in-flight' : 'payout-conflict');
-      // An operator already recorded what the customer collected, although LND calls the refund failed.
-      if (state === 'failed' && known?.status === 'partly-paid') return result('payout-partly-paid');
+      if (known?.status === 'partly-paid') {
+        // An operator already recorded what the customer collected. LND cannot know that better, so its answer changes nothing.
+        const { collectedMsat: recordedMsat, amountMsat } = known;
+        return { ...result(recordedMsat === amountMsat ? 'payout-confirmed' : 'payout-partly-paid'), recordedMsat, collectedMsat: collectedMsat(payment) };
+      }
       if (state === 'failed') {
         if (!failedSince.has(payoutId)) failedSince.set(payoutId, askedAt);
         if (askedAt < Math.max(invoiceExpiresAt, failedSince.get(payoutId)) + failureMarginMs) return result('payout-failed-waiting');
@@ -152,7 +155,7 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         if (collected < observation.amountMsat) {
           // Ask the customer what arrived. Then recordPartialPayout() keeps the rest owed, unless another refund was approved.
           if (known?.status === 'paid') return result('payout-confirmed');
-          const recordable = ['open', 'partly-paid'].includes(known?.status) || known?.replaceable === true;
+          const recordable = known?.status === 'open' || known?.replaceable === true;
           return { ...result(recordable ? 'payout-partly-paid' : 'payout-conflict'), collectedMsat: collected, receiptId: observation.receiptId };
         }
       }
