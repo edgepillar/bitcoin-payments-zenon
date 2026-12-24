@@ -92,23 +92,23 @@ The [mainnet count](draft-0.5-mainnet-usage.md#what-follows-for-the-study) shows
 
 ### When the card stops
 
-The paragraph above says when the study may go on. This rule says when it stops. It was written on 24 December 2026, before any answer to the [open question](https://github.com/edgepillar/bitcoin-payments-zenon/issues/16) was evaluated, so that the answers cannot shape it. On that day the issue had none. All dates end at 23:59 UTC.
+The paragraph above says when the study may go on. This rule says when it stops. It was written on 24 December 2026, before any answer to the [open question](https://github.com/edgepillar/bitcoin-payments-zenon/issues/16) was evaluated, so that the answers cannot shape it. On that day the issue had none, and no answer from a chat had been evaluated either. All dates end at 23:59 UTC.
 
 Answers count from that issue, from [issue #6](https://github.com/edgepillar/bitcoin-payments-zenon/issues/6) and from the same question in community chats. A person **reports a need** if they
 
 1. name an own task from the last 12 months: receiving ZNN for the receive card, or operations of an unattended bot, agent or backend for the [agent card](draft-0.5-discovery-offer-agent.md),
 2. say that it did not work by the time it mattered, or that they gave up, and
-3. say why the free ways did not help. Not having known or tried one is no reason.
+3. say why free Plasma, QSR they already had and proof of work did not help. "I had no QSR" is a reason. Not having known a way, or not having tried one that was available, is not.
 
-The question asks for one or two sentences, so many answers will leave something out. If an answer meets the first point but leaves another one open, we ask once. It stays open until 24 January and then does not count without a reply.
+The question asks for one or two sentences, so many answers will leave something out. If an answer describes a problem with Plasma but leaves out the task, the date or one of these points, we ask once. The need stays open until 24 January and then does not count without a reply.
 
 | By 10 January 2027 | What follows |
 | --- | --- |
 | No reported and no open need | Stop the card. No pilot, and no more work on its checkout. |
-| At least one | Hold the interviews with the [guide](draft-0.5-discovery-interview-guide.md) and the card from 11 to 24 January, within the three person-days. New answers count until then. If the gate above is not met in full on 24 January, stop the card. If it is met, repeat the mainnet count before planning a pilot. |
+| At least one | Hold the interviews with the [guide](draft-0.5-discovery-interview-guide.md) and the card from 11 to 24 January, within the three person-days. New answers count until then. If the gate above is not met in full on 24 January, stop the card. If it is met, repeat the mainnet count. Plan a pilot only if at least ten accounts had the card's task within 30 days, because the plan asks for ten payers. |
 
-- **What does not count:** interest in the idea, guesses about other people, other tasks, older cases, and a wish for a lower price on its own. People with the same task or project count as one, although we cannot verify that. Answers of providers are used for the provider part of the gate.
+- **What does not count:** interest in the idea, guesses about other people, other tasks, older cases, and a wish for a lower price on its own. People who describe the same transfer or run the same project count as one, although we cannot verify that. Answers of providers are used for the provider part of the gate.
 - **What silence means:** it does not show that nobody needs this, because the question reaches few people. We stop anyway, because the [mainnet count](draft-0.5-mainnet-usage.md) finds too few receive tasks for the planned pilot and nobody has shown a need that it misses. The result is then "stopped, demand untested" and not "no demand".
-- **The agent card** is judged by the same rule, counted separately. The receive count says little about it. But the ten accounts that signed 59% of all sends never used proof of work, so frequent senders already seem to have enough fused QSR.
-- **What we publish:** how many people answered, how many reported a need, which point the others missed, and how many found the free way good enough. We ask before every interview and say that the card is hypothetical.
-- **What stays:** a stop ends the card, not the findings. The question opens again with three new reported needs within 90 days, or if a repeated count finds at least 40 accounts that were sent ZNN by another account within 30 days. The highest number so far is 27.
+- **The agent card** is judged by the same rule, counted separately. The receive count says little about it. But the ten accounts that signed 59% of all sends did not use proof of work in the 90 days, so frequent senders already seem to have enough fused QSR.
+- **What we publish:** how many people answered, how many reported a need, which point the others missed, and how many found the free way good enough. The [guide's check for small numbers](draft-0.5-discovery-interview-guide.md#record-and-read-the-counts) comes first. We ask before every interview and say that the card is hypothetical.
+- **What stays:** a stop ends the card, not the findings. The question opens again with three new reported needs within 90 days, or if a count of a later 30-day period, fixed before counting, finds at least 40 accounts that were sent ZNN by another account. The busiest of the three periods counted so far had 27.
