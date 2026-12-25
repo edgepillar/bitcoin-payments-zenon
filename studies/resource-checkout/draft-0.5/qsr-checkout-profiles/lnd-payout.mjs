@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
-import { PayoutConflictError, refundFailureMarginMs } from '../qsr-checkout-journal/journal.mjs';
+import { longestRefundInvoiceMs, PayoutConflictError, refundFailureMarginMs, RefundPayableError } from '../qsr-checkout-journal/journal.mjs';
 import { lndFixturePaymentId, lookupHash } from './lnd-lookup.mjs';
 
 const hex32 = /^[a-f0-9]{64}$/;
@@ -64,7 +64,7 @@ function decodeRefundInvoice(paymentRequest, readFixtureLookup) {
  * lives for one day, so the limit leaves an hour for a customer's clock that runs ahead.
  */
 export function checkLndFixtureRefundInvoice({
-  paymentRequest, owedMsat, readFixtureLookup, clock, minLifetimeMs = 300_000, maxLifetimeMs = 90_000_000,
+  paymentRequest, owedMsat, readFixtureLookup, clock, minLifetimeMs = 300_000, maxLifetimeMs = longestRefundInvoiceMs,
 }) {
   try {
     const { status, hash, refundInvoice } = decodeRefundInvoice(paymentRequest, readFixtureLookup);
@@ -189,6 +189,8 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         outcome = journal.observeCompensation(orderId, observation);
       } catch (error) {
         if (error instanceof PayoutConflictError) return result('payout-conflict');
+        // The journal has a clock of its own, which may run behind this one.
+        if (error instanceof RefundPayableError) return result('payout-failed-waiting');
         throw error;
       }
       const matches = outcome.payoutId === payoutId &&

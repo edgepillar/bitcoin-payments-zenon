@@ -41,12 +41,15 @@ function claim(t, name) {
   t.after(() => journal.close());
   journal.quote({ orderId, paymentId, beneficiary: 'fixture-payout-beneficiary' });
   journal.acceptSettlement({ paymentId, network, receiver, amountMsat, settledAt: 11_500 });
-  const createReader = () => createLndFixturePayoutObserver({ journal, clock: () => now, readFixtureLookup: (request) => lookup(request) });
+  let ahead = 0;
+  const createReader = () => createLndFixturePayoutObserver({ journal, clock: () => now + ahead, readFixtureLookup: (request) => lookup(request) });
   let reader = createReader();
   return {
     path,
     get journal() { return journal; },
     time(value) { now = value; },
+    // The clock of the reader runs ahead of the one of the journal.
+    readerAhead(value) { ahead = value; },
     restart() {
       journal.close();
       journal = reopenJournal(path, options);
@@ -306,6 +309,13 @@ test('a restart loses nothing that an open refund needs', (t) => {
   assert.equal(f.journal.notePayoutSeen(payoutId, 9_000_000_000_000), 9_000_000_000_000);
   failsAt(100_000, 'payout-failed-waiting');
   assert.equal(f.journal.notePayoutSeen(payoutId, 100_001), 100_000);
+  // The journal decides by its own clock, so a reader whose clock runs ahead has to wait for it.
+  f.readerAhead(60_001);
+  assert.equal(f.journal.notePayoutSeen(payoutId, 1), 1);
+  failsAt(invoiceClosedAt - 1, 'payout-failed-waiting');
+  f.readerAhead(0);
+  f.journal.notePayoutSeen(payoutId);
+  f.journal.notePayoutSeen(payoutId, 100_000);
   failsAt(159_999, 'payout-failed-waiting');
   failsAt(160_000, 'payout-failed');
   assert.deepEqual(f.openRefunds(), []);
@@ -385,6 +395,7 @@ test('an approval takes only an invoice that fits it, and an older one can get i
     // What is owed can change between the check of an invoice and its approval.
     [{ amountMsat: amountMsat + 1 }, /asks for another amount/], [{ amountMsat: undefined }, /asks for another amount/],
     ...[undefined, '20000', 20, 11_500].map((wrong) => [{ expiresAt: wrong }, /in milliseconds/]),
+    [{ expiresAt: 11_501 + 90_000_000 }, /lives too long/],
     ...[undefined, 'old:0', [null]].map((wrong) => [{ closedChannels: wrong }, /closed before the refund/]),
     ...[undefined, '', 'LNBCRT1FIXTURE', 'lnbc1/../../channels', `lnbc${'1'.repeat(7_086)}`].map((wrong) => [{ paymentRequest: wrong }, /text of the refund invoice/]),
   ]) {

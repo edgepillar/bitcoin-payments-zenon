@@ -153,7 +153,7 @@ Send the `refundInvoice.paymentRequest` that `readPayoutStatus()` returns, and r
 
 Once the reader sees the payment in LND, or the refund has an outcome, the journal removes the text. Nobody can send that refund again from there. An invoice names the customer's node, so [keep the journal private](../docs/architecture.md).
 
-A refund that was approved without its invoice, for example before v30, cannot be sent from the journal, and the reader cannot record its failure. Read the invoice with `readLndFixtureRefundInvoice()` and repeat the approval with the same fields and the `payoutId` and `refundInvoice` of the answer. `readPayoutStatus()` returns the original `approvalId` and `destination`. If the text of the invoice is lost, LND shows it as the `payment_request` of the payment. Nobody knows any more which channels were closed before that refund, so every closed one leaves a failure to the operator. The journal also does not know whether the reader saw such a refund before its invoice was added. If the invoice names no amount, the approval refuses it, and the outcome has to be recorded by hand.
+A refund that was approved without its invoice, for example before v30, cannot be sent from the journal, and the reader cannot record its failure. Read the invoice with `readLndFixtureRefundInvoice()` and repeat the approval with the same fields and the `payoutId` and `refundInvoice` of the answer. `readPayoutStatus()` returns the original `approvalId` and `destination`. If the text of the invoice is lost, LND shows it as the `payment_request` of the payment. Nobody knows any more which channels were closed before that refund, so every closed one leaves a failure to the operator. The journal also does not know whether the reader saw such a refund before its invoice was added. An invoice that names no amount or still lives for more than 25 hours is refused, and the outcome has to be recorded by hand.
 
 ### Refunds that arrived in part
 
@@ -161,11 +161,11 @@ LND cannot say for certain what a customer collected once a channel closed. Wait
 
 | The customer collected | Record |
 | --- | --- |
-| Nothing | The failure, with `observeCompensation()` and the state `failed`. The refund may still be on its way, so the customer's node must not show it as pending either. |
+| Nothing | The failure, with `observeCompensation()` and the state `failed`. |
 | A part | The amount, with `recordPartialPayout()` and a new `decisionId`. The rest stays owed and can be approved once more. |
 | Everything | The payout as `confirmed`, with `observeCompensation()`. |
 
-The journal refuses to record that nothing arrived until one minute after the refund invoice has expired. If it does not have the invoice, wait that long yourself.
+Record nothing while the refund can still be on its way. Neither LND nor the customer's node may show it as pending, and "nothing" counts only one minute after the refund invoice has expired. The journal refuses it before that. If it does not have the invoice, wait that long yourself.
 
 Both of the last two need a `receiptId`. It is the preimage of the refund, encoded with `lndFixturePaymentId()`. The reader returns it if LND knows it. Otherwise ask the customer for it, and check that its SHA-256 is the payment hash.
 

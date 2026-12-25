@@ -21,6 +21,8 @@ const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
 /** A payout that has a known outcome already is reported with another one. The customer may have been paid twice. */
 export class PayoutConflictError extends Error {}
+/** A refund is reported as failed while its invoice can still be paid. */
+export class RefundPayableError extends Error {}
 const providerPriceScale = 1_000n;
 // A go-zenon node refuses to roll back more than 30 momentums, so a block this deep is final.
 const finalDepth = 30;
@@ -442,11 +444,13 @@ function readRefundInvoice(db, payoutId) {
  * lists the channel that caused it. So a failure counts only this long after both.
  */
 export const refundFailureMarginMs = 60_000;
+/** A failed refund blocks its claim until its invoice has expired. LND's invoices live for one day by default. */
+export const longestRefundInvoiceMs = 90_000_000;
 
 // LND reads no invoice that is longer than this.
 const longestInvoice = 7_089;
 
-function checkRefundInvoice(invoice, payoutId, amountMsat, createdAt) {
+function checkRefundInvoice(invoice, payoutId, amountMsat, createdAt, now) {
   const { paymentRequest, expiresAt, closedChannels } = invoice;
   // The payout is looked up by its payment hash. Another invoice would be paid without anybody noticing.
   requireCondition(invoice.payoutId === payoutId, 'the refund invoice belongs to another payout');
@@ -456,6 +460,7 @@ function checkRefundInvoice(invoice, payoutId, amountMsat, createdAt) {
   requireCondition(invoice.amountMsat === amountMsat, 'the refund invoice asks for another amount');
   // An expiry in seconds, as LND gives it, would look long past and open the claim at once.
   requireCondition(Number.isSafeInteger(expiresAt) && expiresAt > createdAt, 'the expiry of the refund invoice is required in milliseconds');
+  requireCondition(expiresAt - now <= longestRefundInvoiceMs, 'the refund invoice lives too long');
   requireCondition(Array.isArray(closedChannels) && closedChannels.every((point) => typeof point === 'string'),
     'the channels that were closed before the refund are required');
 }
@@ -1351,8 +1356,9 @@ class Journal {
   // Nobody can know before that a refund will not be paid, whatever the node or the customer says.
   #requireClosedInvoice(payoutId) {
     const invoice = readRefundInvoice(this.#db, payoutId);
-    requireCondition(invoice === null || this.#clock() >= invoice.expiresAt + refundFailureMarginMs,
-      'a refund can still be paid until one minute after its invoice has expired');
+    if (invoice !== null && this.#clock() < invoice.expiresAt + refundFailureMarginMs) {
+      throw new RefundPayableError('a refund can still be paid until one minute after its invoice has expired');
+    }
   }
 
   #forgetRefundText(payoutId) {
@@ -1432,7 +1438,7 @@ class Journal {
         claim.owedMsat === amountMsat && amountMsat > 0 &&
         network === fixtureProfile.network && provider === fixtureProfile.receiver,
       'compensation approval does not match the original payment liability');
-      if (refundInvoice !== undefined) checkRefundInvoice(refundInvoice, payoutId, amountMsat, order.createdAt);
+      if (refundInvoice !== undefined) checkRefundInvoice(refundInvoice, payoutId, amountMsat, order.createdAt, this.#clock());
       const existing = claim.payout;
       if (existing) {
         requireCondition(existing.approvalId === approvalId && existing.destination === destination &&

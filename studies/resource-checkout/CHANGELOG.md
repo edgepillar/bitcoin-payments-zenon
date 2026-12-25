@@ -7,6 +7,7 @@
 - List every open refund in the report, so that a new process knows what to look up. The reader needs only the order and the refund.
 - Remove the text of a refund invoice from the journal once the reader sees the payment in LND, so that nobody can send it again from there. If LND does not know such a payment any more, the reader reports it as forgotten. It used to look like one that was never sent.
 - Refuse to record a refund as failed while its invoice can still be paid. An operator could do that by hand and approve a second one too early.
+- Refuse an approval whose invoice still lives for more than 25 hours, because a failed refund blocks its claim for that long.
 - Read the invoice of an older refund with a function instead of by hand.
 - Journals upgrade to v30 and v31.
 
