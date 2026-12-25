@@ -1,5 +1,12 @@
 # Changelog
 
+## Draft 0.5.1 deliveries that are final
+
+- Record that the Fuse of a delivery is final. A rollback of up to 30 momentums can still move or remove a delivered Fuse, so each one has to be checked again. The report did not show which ones were still waiting for that. Now it names the height for the check until the result is recorded or the cancellation starts.
+- Refuse that record while the Fuse has another reclaim height than the journal, so a moved Fuse is noticed before its cancellation starts.
+- Pay out an excess without another proof once its Fuse is recorded as final.
+- Journals upgrade to v32 and v33.
+
 ## Draft 0.5.1 refunds after a restart
 
 - Keep the invoice of a refund in the journal, together with its expiry, the channels that were closed at its check and the time at which a failure was first seen. An operator had to save the first three, and the last one was lost with the process. A job that starts a new process for every look never recorded a failure.

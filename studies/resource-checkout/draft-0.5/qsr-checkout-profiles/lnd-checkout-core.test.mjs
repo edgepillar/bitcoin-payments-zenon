@@ -237,7 +237,7 @@ test('a missed deadline records the claim and keeps a possibly published Fuse wi
   assert.equal(observe(f.journal, order).reason, 'delivery-timeout');
   assert.equal(f.journal.beginCompensation({ ...intent, fuseId }).executionAuthorized, false);
   const report = readReconciliation(f.path);
-  assert.deepEqual(pending(), [{ orderId, stage: 'delivered', reclaimHeight: 3_600 }]);
+  assert.deepEqual(pending(), [{ orderId, stage: 'delivered', reclaimHeight: 3_600, finalHeight: 30 }]);
   assert.equal(report.stages.delivered, 1);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   assert.deepEqual(report.paymentLiabilities, { count: 0, amountMsat: '0' });
@@ -265,9 +265,9 @@ test('the first verified delivery decides whether the deadline was met', (t) => 
   assert.deepEqual(f.journal.recordDeliveryTimeout(late.orderId), delivered);
   const report = () => readReconciliation(f.path, { includePending: true });
   assert.deepEqual(report().paymentLiabilities, { count: 1, amountMsat: '5000' });
-  const waiting = { orderId: early.orderId, stage: 'delivered', reclaimHeight: 3_700 };
+  const waiting = { orderId: early.orderId, stage: 'delivered', reclaimHeight: 3_700, finalHeight: 130 };
   assert.deepEqual(report().pending,
-    [waiting, { orderId: late.orderId, stage: 'payment-liability', lotStage: 'delivered', reclaimHeight: 3_700 }]);
+    [waiting, { orderId: late.orderId, stage: 'payment-liability', lotStage: 'delivered', reclaimHeight: 3_700, finalHeight: 30 }]);
 
   assert.deepEqual(f.journal.readReclaimTerms(late.orderId), { observedHeight: 3_600, earliestHeight: 3_700 });
   const cancel = (height) => f.journal.beginCancellation({ ...late, cancelId: 'fixture-late-cancel', height });
@@ -443,6 +443,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
       DROP TABLE payout_decisions;
       DROP TABLE later_payments;
       DROP TABLE refund_invoices;
+      DROP TABLE final_fuses;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
       ALTER TABLE receive_frontiers DROP COLUMN planned_price;
@@ -454,7 +455,7 @@ test('v12 upgrade preserves historical principal and does not invent a delivery 
   assert.equal(readReconciliation(f.path).schemaVersion, 12);
   f.reopen();
   const report = readReconciliation(f.path, { orderId: late.orderId });
-  assert.equal(report.schemaVersion, 30);
+  assert.equal(report.schemaVersion, 32);
   assert.equal(report.order.payoutReceiptId, receipt(intent).receiptId);
   assert.deepEqual(report.compensationPaid, { count: 1, amountMsat: '5000' });
   f.time(1_000_000);
@@ -498,6 +499,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
       DROP TABLE payout_decisions;
       DROP TABLE later_payments;
       DROP TABLE refund_invoices;
+      DROP TABLE final_fuses;
       ALTER TABLE fuse_frontiers DROP COLUMN planned_price;
       ALTER TABLE cancel_frontiers DROP COLUMN planned_price;
       ALTER TABLE receive_frontiers DROP COLUMN planned_price;
@@ -510,7 +512,7 @@ test('v18 upgrade keeps claims and payouts and can then record a partial payment
   assert.equal(readReconciliation(f.path).schemaVersion, 18);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   f.reopen();
-  assert.equal(readReconciliation(f.path).schemaVersion, 30);
+  assert.equal(readReconciliation(f.path).schemaVersion, 32);
   assert.deepEqual(openInvoices(), [partial.orderId]);
   assert.equal(f.journal.beginCompensation(intent).executionAuthorized, false);
   assert.equal(f.journal.acceptSettlement({ ...settle(partial, 1), partial: true }).liability, 'underpaid');
@@ -827,7 +829,7 @@ test('a v26 journal keeps its claims and refunds and can then record later and p
   const before = owedAndPaid(f);
   f.journal.close();
   const older = new DatabaseSync(f.path);
-  older.exec(`DROP TABLE partial_payouts; DROP TABLE payout_decisions; DROP TABLE later_payments; DROP TABLE refund_invoices; ALTER TABLE failed_payouts DROP COLUMN later_payment;
+  older.exec(`DROP TABLE partial_payouts; DROP TABLE payout_decisions; DROP TABLE later_payments; DROP TABLE refund_invoices; DROP TABLE final_fuses; ALTER TABLE failed_payouts DROP COLUMN later_payment;
     UPDATE policy SET terms = json_remove(terms, '$.minRefundMsat'); PRAGMA user_version = 26;`);
   older.close();
   // The report reads the old file without changing it.
@@ -837,7 +839,7 @@ test('a v26 journal keeps its claims and refunds and can then record later and p
     reopenJournal(f.path, { clock: () => 11_500, readFixtureAnchor: () => { throw new Error('offline'); } }).close();
     f.reopen();
   };
-  for (const [version, step] of [[26, () => {}], [30, upgrade]]) {
+  for (const [version, step] of [[26, () => {}], [32, upgrade]]) {
     step();
     assert.deepEqual([readReconciliation(f.path).schemaVersion, ...owedAndPaid(f)], [version, ...before]);
     assert.deepEqual(readReconciliation(f.path, { orderId: failing.orderId }).order.failedPayouts, failedPayouts);

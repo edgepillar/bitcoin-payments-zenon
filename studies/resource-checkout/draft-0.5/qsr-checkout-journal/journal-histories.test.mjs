@@ -14,7 +14,7 @@ import { createSyntheticAgreementReader } from './synthetic-zenon-observations.m
 // the model may need other ones.
 const scratch = process.env.SPV_TASK_SCRATCH;
 assert.ok(scratch, 'The random histories require registered scratch files');
-const packagedSeeds = [4001, 4002, 4323, 4100, 4181, 4006, 4039, 4024, 4361, 4042, 4075, 4092, 4029, 4014, 4063, 4016];
+const packagedSeeds = [4001, 4130, 4051, 4196, 4037, 4310, 4327, 4312, 4041, 4138, 4251, 4012, 4301, 4014, 4063, 4016];
 const offset = process.env.JOURNAL_HISTORY_OFFSET;
 const seedOf = (number) => (offset === undefined ? packagedSeeds[number - 1] : Number(offset) + number);
 const steps = 90;
@@ -36,8 +36,8 @@ const refusals = new RegExp(['account held', 'admission refused', 'no time for d
   'existing claim', 'missed delivery deadline', 'not eligible', 'invalid settlement time', 'can no longer be rolled back',
   'out of date'].join('|'));
 const weights = {
-  quote: 4, settle: 4, cancelInvoice: 1, begin: 5, replace: 2, sign: 5, broadcast: 5, observe: 5, timeout: 2, refund: 2, cancel: 3, collect: 4,
-  payAgain: 2, refundAgain: 3, arrive: 2, correct: 2, supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
+  quote: 4, settle: 4, cancelInvoice: 1, begin: 5, replace: 2, sign: 5, broadcast: 5, observe: 5, confirmFuse: 2, timeout: 2, refund: 2, cancel: 3,
+  collect: 4, payAgain: 2, refundAgain: 3, arrive: 2, correct: 2, supersede: 3, foreignBlock: 1, rollback: 6, wait: 3, reopen: 1,
 };
 const plan = Object.entries(weights).flatMap(([name, weight]) => Array(weight).fill(name));
 
@@ -567,6 +567,18 @@ function createHistory(path, seed, terms) {
     }),
     observe: () => act(({ eligibleHeight, recordedHeight }) =>
       eligibleHeight && (recordedHeight !== eligibleHeight || chance(0.1)), verify),
+    confirmFuse: () => act(({ orderId, recordedHeight, cancelId }) => recordedHeight && !cancelId &&
+      journal.readOrder(orderId).inventory === 'committed' && journal.readReclaimTerms(orderId), (order) => {
+      const block = blocks.get(order.fuseSlot);
+      if (block?.id !== order.fuseId) return false;
+      if (usually(0.5)) chain.height = Math.max(chain.height, block.momentumHeight + depth);
+      const record = () => journal.recordFinalFuse(order.orderId, { block: witness('AccountBlock', order.fuseId, facts(block)), fusion: fusion(order) });
+      const deep = chain.height >= block.momentumHeight + depth;
+      if (deep && order.recordedHeight !== order.eligibleHeight) return void assert.throws(record, /observe its delivery again/);
+      assert.equal(record(), deep ? block.momentumHeight : null);
+      if (deep) order.finalFuse = block.momentumHeight;
+      return undefined;
+    }),
     timeout: () => act(({ paid, verifiedAt, receiptId }) => paid && !receiptId && (!verifiedAt || chance(0.1)), (order) => {
       attempt(() => journal.recordDeliveryTimeout(order.orderId));
     }),
@@ -673,6 +685,8 @@ function createHistory(path, seed, terms) {
       const { job, liability, inventory } = record;
       const started = order.granted || (order.fuseId && !terms.requireProviderPlasma);
       if (order.paid) assert.ok(job !== null || liability !== null, 'a payment has neither a job nor a claim');
+      assert.equal(journal.readFinalFuse(order.orderId), order.finalFuse ?? null);
+      if (order.finalFuse) assert.equal(order.recordedHeight, order.eligibleHeight, 'a rollback changed a final Fuse');
       if (order.superseded.includes('Fuse')) {
         assert.equal(inventory, 'released', 'a superseded Fuse kept its lot');
       } else if (started && !order.recovered) {
@@ -706,7 +720,9 @@ function createHistory(path, seed, terms) {
       const paidOut = Boolean(journal.readCompensation(order.orderId)?.payoutReceiptId) || (liability !== null && owed(order, record) === 0);
       if (inventory === 'committed' || (liability !== null && !paidOut)) {
         const idle = inventory === 'committed' && !order.cancelId ? journal.readReclaimTerms(order.orderId) : null;
-        unfinished.push([order.orderId, idle?.earliestHeight, inventory === 'committed' && order.returned ? order.returned + depth : undefined]);
+        const finalHeight = idle && !order.finalFuse ? order.recordedHeight - 3_600 + depth :
+          inventory === 'committed' && order.returned ? order.returned + depth : undefined;
+        unfinished.push([order.orderId, idle?.earliestHeight, finalHeight]);
       }
       if (liability !== null) {
         const amount = owed(order, record);
@@ -834,4 +850,5 @@ test('the packaged histories reach every kind of claim, recovery and superseded 
   for (const operation of ['Receive', 'CancelFuse']) assert.ok(reached.some(({ undone }) => undone?.includes(operation)));
   assert.ok(reached.some(({ contractRejected }) => contractRejected), 'the contract rejected no cancellation');
   assert.ok(delivered.some(({ replaced }) => replaced), 'no replaced Fuse block was delivered');
+  assert.ok(delivered.some(({ finalFuse, recovered }) => finalFuse && recovered), 'no final Fuse was canceled later');
 });

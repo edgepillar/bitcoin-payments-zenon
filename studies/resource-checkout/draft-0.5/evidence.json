@@ -110,7 +110,7 @@
         "file": "qsr-checkout-journal/journal-guards.test.mjs"
       },
       "journal_superseded": {
-        "cases": 31,
+        "cases": 32,
         "file": "qsr-checkout-journal/journal-superseded.test.mjs"
       },
       "journal_replicas": {

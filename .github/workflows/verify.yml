@@ -80,7 +80,7 @@ jobs:
             zenon-controls-{ceiling,unsigned,authority,frontier-only,task-price,shortfall,buyer,upgrade} \
             guards-{admission,blind,signing,replaced,kept,kept-ordinary,reclaim,returns,overtaken,unopened} \
             superseded-{fuse,cancel,receive,provider-receive,paired,paired-cancel,plain} \
-            superseded-{moved,moved-shortfall,removed,excess,reopened,reopened-paired,behind,replaced-frontier} \
+            superseded-{moved,moved-shortfall,removed,excess,final,reopened,reopened-paired,behind,replaced-frontier} \
             superseded-{rejected,rejected-fuse,rejected-other,outdated,outdated-receive,kept-height,early,historical,historical-short,historical-shortfall} \
             superseded-{clock,evidence,provider-evidence,recovery-block,closed,returned,unattended,adopted,adopted-paired} \
             replicas history-{1..16}; do

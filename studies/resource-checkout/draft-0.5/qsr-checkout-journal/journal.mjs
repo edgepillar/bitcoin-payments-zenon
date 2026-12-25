@@ -13,9 +13,10 @@ import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-pl
 export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
 
 // Since v26 a recorded return keeps its lot committed until it is final. Since v28 a refund can be paid in part, and money
-// that arrives after the settlement has a claim of its own. Since v30 the journal keeps the invoice of an approved refund.
-const schemaVersion = 30;
-const providerPlasmaSchemaVersion = 31;
+// that arrives after the settlement has a claim of its own. Since v30 the journal keeps the invoice of an approved refund,
+// and since v32 which Fuses are final.
+const schemaVersion = 32;
+const providerPlasmaSchemaVersion = 33;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
@@ -27,7 +28,7 @@ const providerPriceScale = 1_000n;
 // A go-zenon node refuses to roll back more than 30 momentums, so a block this deep is final.
 const finalDepth = 30;
 // The contract keeps a fusion for 3,600 momentums after it was confirmed, so any Fuse after the quote meets this promise.
-const longestFusionPromise = 3_600;
+const fusionLifetime = 3_600;
 const fixturePayloadLimit = 4096;
 const minimumHeightColumn = 'min_eligible_height INTEGER CHECK (min_eligible_height > 0)';
 const cancellationSchema = `
@@ -215,6 +216,14 @@ const refundInvoiceSchema = `
   ) STRICT;
 `;
 
+// Deliveries whose Fuse no rollback can remove or move any more.
+const finalFuseSchema = `
+  CREATE TABLE final_fuses (
+    order_id TEXT PRIMARY KEY REFERENCES orders (id),
+    momentum_height INTEGER NOT NULL CHECK (momentum_height > 0)
+  ) STRICT;
+`;
+
 const preparationSchema = ({ preparation, parent }) => `
   CREATE TABLE ${preparation} (
     order_id TEXT PRIMARY KEY REFERENCES ${parent} (order_id),
@@ -308,6 +317,7 @@ const schema = `
   ${partialPayoutSchema}
   ${laterPaymentSchema}
   ${refundInvoiceSchema}
+  ${finalFuseSchema}
 `;
 
 const orderColumns = `
@@ -676,6 +686,7 @@ function upgradeJournal(db, readFixtureAnchor) {
   else if (version < 28) db.exec(`ALTER TABLE failed_payouts ADD COLUMN ${laterPaymentColumn};`);
   if (version < 28) db.exec(`${partialPayoutSchema} ${laterPaymentSchema}`);
   if (version < 30) db.exec(refundInvoiceSchema);
+  if (version < 32) db.exec(finalFuseSchema);
   if (version < 24) {
     // Older versions than these create the tables above, with the column.
     const existing = publications.filter((_, index) => version >= 6 + index).map(({ frontier }) => frontier);
@@ -951,7 +962,7 @@ class Journal {
       requireCondition(lastPaymentAt > now, 'task deadline leaves no time for delivery');
       if (minEligibleHeight != null && this.#readFixtureAnchor) {
         const height = this.#anchorHeight();
-        requireCondition(height !== null && minEligibleHeight <= height + longestFusionPromise,
+        requireCondition(height !== null && minEligibleHeight <= height + fusionLifetime,
           'quoted cancellation height is out of reach or cannot be checked');
       }
       this.#db.prepare("UPDATE orders SET inventory = 'released' WHERE inventory = 'reserved' AND expires_at <= ?").run(now);
@@ -1207,8 +1218,46 @@ class Journal {
   #fuseIsFinal({ orderId, fuseId }, observation) {
     // A Fuse without a recorded account frontier can never be recorded as superseded.
     if (!this.readFusePreparation(orderId)?.accountFrontier) return true;
-    const { facts } = this.#verifiedFacts(observation, 'AccountBlock', fuseId, projectFixtureAccountBlock);
-    return Boolean(facts) && facts.height - facts.block.momentumHeight >= finalDepth;
+    // The record stands for a proof that is not given again. What the chain shows now counts more.
+    return observation === undefined ? this.readFinalFuse(orderId) !== null : this.#finalBlockHeight(fuseId, observation) !== null;
+  }
+
+  // The momentum of a block that is too deep for a rollback, or null if the facts do not show that.
+  #finalBlockHeight(blockId, observation) {
+    const { facts } = this.#verifiedFacts(observation, 'AccountBlock', blockId, projectFixtureAccountBlock);
+    if (!facts || facts.block.rejected || facts.height - facts.block.momentumHeight < finalDepth) return null;
+    return facts.block.momentumHeight;
+  }
+
+  /** The momentum of a Fuse that was recorded as final, or null. */
+  readFinalFuse(orderId) {
+    return this.#db.prepare('SELECT momentum_height AS height FROM final_fuses WHERE order_id = ?')
+      .get(fixtureId(orderId, 'orderId'))?.height ?? null;
+  }
+
+  /**
+   * Record that the Fuse of a delivery is final. This takes its account block, 30 momentums deep, and its contract entry at the
+   * same anchor, because a rollback can also move the height from which it can be canceled. A height that moved has to be
+   * recorded with observeDelivery() first. Returns the momentum of the Fuse, or null while the facts do not prove it.
+   */
+  recordFinalFuse(orderId, { block, fusion } = {}) {
+    return this.#write(() => {
+      const order = this.#order(orderId);
+      const terms = reclaimTerms(order);
+      requireCondition(terms !== null && order.inventory === 'committed', 'no delivery whose Fuse could be final');
+      const { fuseId, beneficiary, allocationUnits } = order;
+      const { facts } = this.#verifiedFacts(fusion, 'Fuse', fuseId, projectFixtureFusion);
+      const eligibleHeight = matchingEligibilityHeight(facts, { ...fixtureFuseProfile, fuseId, beneficiary, allocationUnits });
+      const height = this.#finalBlockHeight(fuseId, block);
+      if (eligibleHeight === null || height === null || !matchesFixtureAnchor(block, facts) || !matchesPublishedPreparation(this.readFusePreparation(orderId), facts)) return null;
+      requireCondition(eligibleHeight === terms.observedHeight, 'the Fuse moved: close any cancellation and observe its delivery again first');
+      this.#db.prepare('INSERT OR REPLACE INTO final_fuses VALUES (?, ?)').run(orderId, height);
+      return height;
+    });
+  }
+
+  #forgetFinalFuse(orderId) {
+    this.#db.prepare('DELETE FROM final_fuses WHERE order_id = ?').run(orderId);
   }
 
   /** Money that the invoice of a settled order collected afterwards, one entry per claim. */
@@ -1863,6 +1912,7 @@ class Journal {
     this.#db.prepare(`UPDATE ${table} SET eligible_height = ? WHERE order_id = ?`).run(eligibleHeight, orderId);
     this.#forgetObservationAgreement(orderId, 'fuse-observed');
     this.#recordObservationAgreement(orderId, 'fuse-observed', agreement);
+    this.#forgetFinalFuse(orderId);
     return this.#order(orderId);
   }
 
@@ -2197,6 +2247,7 @@ class Journal {
       if (tables === fusePublication) {
         this.#db.prepare(`UPDATE ${tables.frontier} SET publication_state = 'conflicted' WHERE order_id = ?`).run(orderId);
         this.#db.prepare("UPDATE jobs SET status = 'unresolved', eligible_height = NULL WHERE order_id = ?").run(orderId);
+        this.#forgetFinalFuse(orderId);
         this.#setInventory(orderId, 'released');
       } else {
         this.#forgetReturn(orderId);
@@ -2268,10 +2319,15 @@ function lotStage(order) {
 }
 
 // An open claim comes first. A committed lot behind it is reported alongside as lotStage. A lot that waits for its
-// cancellation also carries the height from which it can be reclaimed, and a returned one the height at which it is final.
+// cancellation also carries the height from which it can be reclaimed, and a returned one the height at which it is final. So
+// does a delivery until its Fuse is recorded as final.
 function reconciliationStage(order) {
   const lot = lotStage(order);
-  const waiting = ['delivered', 'shortfall-stock-held'].includes(lot) ? { reclaimHeight: reclaimTerms(order).earliestHeight } :
+  const waiting = ['delivered', 'shortfall-stock-held'].includes(lot) ? {
+    reclaimHeight: reclaimTerms(order).earliestHeight,
+    // The contract counts from the momentum that confirmed the Fuse.
+    ...(order.finalFuse === 0 ? { finalHeight: reclaimTerms(order).observedHeight - fusionLifetime + finalDepth } : {}),
+  } :
     lot === 'returned' ? { finalHeight: order.receiveHeight + finalDepth } : {};
   if (order.liability === null) return { stage: lot, ...waiting };
   if (isPaidOut(order)) return order.inventory === 'committed' ? { stage: lot, ...waiting } : { stage: 'compensated' };
@@ -2286,7 +2342,7 @@ function reconciliationOrder(order, stages) {
     'approvalId', 'payoutId', 'destination', 'payoutReceiptId', 'receiveIntentId', 'returnSendId']) {
     if (Object.hasOwn(order, label) && order[label] !== null) fixtureId(order[label], label);
   }
-  const { fusePublicationState, cancelPublicationState, receivePublicationState, receiveIntentId, returnSendId, ...record } = order;
+  const { fusePublicationState, cancelPublicationState, receivePublicationState, receiveIntentId, returnSendId, finalFuse: _, ...record } = order;
   return {
     ...orderRecord(record), ...stages,
     ...(fusePublicationState == null ? {} : { fusePublicationState }),
@@ -2365,11 +2421,13 @@ export function readReconciliation(path, { orderId, orderIds, includePending = f
     const buyerReceiveTable = version >= 12 ? buyerReceiveOrderTable : '';
     const settlementFields = version >= 14 ? `, ${settlementColumns}` : '';
     const returnedField = version >= 28 ? `, ${returnedColumn}` : '';
+    // An older file has no such record yet.
+    const finalFuseColumn = `, ${version >= 32 ? 'EXISTS (SELECT 1 FROM final_fuses ff WHERE ff.order_id = o.id)' : '0'} AS finalFuse`;
     const canceledColumn = version >= 20 ? ', ci.order_id IS NOT NULL AS invoiceCanceled' : '';
     const canceledTable = version >= 20 ? 'LEFT JOIN canceled_invoices ci ON ci.order_id = o.id' : '';
     const rows = db.prepare(`
       SELECT ${orderColumns}${settlementFields}${returnedField}, ${quotedHeight} AS minEligibleHeight, ${cancelColumn} AS cancelId
-        , ${liabilityColumns} ${compensationColumns} ${frontierColumn} ${cancelFrontierColumn} ${receiveColumns} ${taskPriceColumn} ${buyerReceiveColumn} ${canceledColumn}
+        , ${liabilityColumns} ${compensationColumns} ${frontierColumn} ${cancelFrontierColumn} ${receiveColumns} ${taskPriceColumn} ${buyerReceiveColumn} ${canceledColumn} ${finalFuseColumn}
       ${orderTables} ${cancelTable} ${liabilityTable} ${compensationTable} ${frontierTable} ${cancelFrontierTable} ${receiveTables} ${taskPriceTable}
       ${buyerReceiveTable} ${canceledTable}
       ORDER BY o.id
