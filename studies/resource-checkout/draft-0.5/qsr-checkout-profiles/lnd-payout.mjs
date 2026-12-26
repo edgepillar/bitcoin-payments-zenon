@@ -146,7 +146,7 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         // A request can still be on its way, and a paid refund that was deleted from LND looks the same. So this alone is no
         // failure. An open refund loses the text of its invoice once it was seen in LND. If that was before this question, LND
         // has forgotten it since. Otherwise another process may have sent and seen it in the meantime.
-        const forgotten = recorded === 'open' && before.refundInvoice?.paymentRequest === null;
+        const forgotten = recorded === 'open' && before.refundInvoice !== null && !before.refundInvoice.paymentRequest;
         return result(forgotten ? 'payout-forgotten' : 'payout-unknown');
       }
       const payment = trusted(response, 'payment');
@@ -210,6 +210,8 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         if (error instanceof PayoutConflictError) return result('payout-conflict');
         // The journal has a clock of its own, which may run behind this one.
         if (error instanceof RefundPayableError) return result('payout-failed-waiting');
+        // An operator can have recorded a part in the meantime. That counts more than this answer.
+        if (journal.readPayoutStatus(orderId, payoutId)?.status === 'partly-paid') return result('payout-partly-paid');
         throw error;
       }
       const matches = outcome.payoutId === payoutId &&

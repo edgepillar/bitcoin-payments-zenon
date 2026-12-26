@@ -423,6 +423,8 @@ test('an approval takes only an invoice that fits it, and an older one can get i
   const failed = answer(second, 'FAILED');
   assert.equal(f.observe(older, failed), 'refund-invoice-missing');
   assert.equal(f.observe(older, answer(second, 'IN_FLIGHT')), 'payout-in-flight');
+  // Without an invoice nobody noted that LND knew this refund.
+  assert.equal(f.observe(older, () => null), 'payout-unknown');
   // Nobody knows any more which channels were closed before it was sent, so each of them counts.
   assert.throws(() => f.journal.beginCompensation({ ...older, refundInvoice: { ...good, payoutId: olderId } }), /must name no closed channels/);
   const decoded = { payment_hash: sha256(second), num_msat: '12000', timestamp: '10', expiry: '10', features: { 9: {} } };
@@ -586,6 +588,22 @@ test('the reader stops at a ledger that would open or close a claim wrongly', ()
   let first = null;
   const keepsFirst = { notePayoutSeen: (_, failedAt = null) => { first ??= failedAt; return first; } };
   stops({ calls: keepsFirst }, [[11_500, 'FAILED'], [invoiceClosedAt, 'IN_FLIGHT']], /drop an earlier failure/);
+  // A ledger that empties or drops the text instead of setting it to null must not make a refund look like one that was never sent.
+  for (const paymentRequest of ['', undefined]) {
+    assert.equal(onSmallLedger(preimage, { invoice: { paymentRequest } }).look(11_500, null), 'payout-forgotten');
+  }
+  // An operator records a part while the reader still handles its answer. Any other error of the ledger stays visible.
+  for (const [recorded, expected] of [['partly-paid', 'payout-partly-paid'], ['open', null]]) {
+    const { payout, look } = onSmallLedger(preimage, { calls: {
+      observeCompensation() {
+        payout.status = recorded;
+        throw new Error('refused by the ledger');
+      },
+    } });
+    look(11_500, 'FAILED');
+    if (expected === null) assert.throws(() => look(invoiceClosedAt, 'FAILED'), /refused by the ledger/);
+    else assert.equal(look(invoiceClosedAt, 'FAILED'), expected);
+  }
   // This ledger does not compare the amount itself.
   for (const status of ['SUCCEEDED', 'FAILED']) {
     const { payout, look } = onSmallLedger(preimage);
