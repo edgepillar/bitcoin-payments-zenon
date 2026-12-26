@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
-import { longestRefundInvoiceMs, PayoutConflictError, refundFailureMarginMs, RefundPayableError } from '../qsr-checkout-journal/journal.mjs';
-import { lndFixturePaymentId, lookupHash } from './lnd-lookup.mjs';
+import {
+  longestInvoiceText, longestRefundInvoiceMs, PayoutConflictError, refundFailureMarginMs, RefundPayableError,
+} from '../qsr-checkout-journal/refund-rules.mjs';
+import { int64, lndFixturePaymentId, lookupHash, positiveInt64 } from './lnd-values.mjs';
 
 const hex32 = /^[a-f0-9]{64}$/;
 const outcomes = new Map([
@@ -13,9 +15,18 @@ export const trackPath = (hash) =>
   `/v2/router/track/${Buffer.from(hash, 'hex').toString('base64').replaceAll('+', '-').replaceAll('/', '_')}`;
 
 // What LND knows that the customer collected. The amount of the payment itself is only what was asked for. An answer
-// without the parts or their amounts gives NaN.
-const collectedMsat = ({ htlcs }) => !Array.isArray(htlcs) ? NaN : htlcs.filter((htlc) => htlc?.status === 'SUCCEEDED')
-  .reduce((sum, { route }) => sum + Number(route?.total_amt_msat) - Number(route?.total_fees_msat), 0);
+// without the parts or their amounts gives NaN. An empty fee must not count as no fee, or a part would look larger.
+function collectedMsat({ htlcs }) {
+  if (!Array.isArray(htlcs)) return NaN;
+  let sum = 0;
+  for (const { route } of htlcs.filter((htlc) => htlc?.status === 'SUCCEEDED')) {
+    const total = positiveInt64(route?.total_amt_msat);
+    const fees = int64(route?.total_fees_msat);
+    if (total === null || fees === null || fees >= total) return NaN;
+    sum += total - fees;
+  }
+  return sum;
+}
 
 function trusted(response, field) {
   const known = response?.network === fixtureProfile.network && response.issuer === fixtureProfile.receiver;
@@ -25,7 +36,7 @@ function trusted(response, field) {
 /** Every channel of the node that is closing or closed, or null if LND's answer is incomplete. */
 function closedChannels(readFixtureLookup) {
   // In this order no channel is missed that moves from the first list to the second one in between. A channel whose other
-  // side published an old state is in neither list until LND has punished that.
+  // side published an old state is in neither list until LND has punished that. LND no longer fills pending_closing_channels.
   const pending = trusted(readFixtureLookup({ method: 'GET', path: '/v1/channels/pending' }), 'pending');
   const closed = trusted(readFixtureLookup({ method: 'GET', path: '/v1/channels/closed' }), 'closed');
   // A missing list stays in here as an entry without a channel point.
@@ -37,15 +48,18 @@ function closedChannels(readFixtureLookup) {
 /** What a refund invoice asks for, or only a status if it cannot be used for a refund. The lookup may throw. */
 function decodeRefundInvoice(paymentRequest, readFixtureLookup) {
   // The customer supplies this text, and it becomes a part of the path. QR codes often hold it in capitals.
-  if (typeof paymentRequest !== 'string' || !/^(ln[a-z0-9]+|LN[A-Z0-9]+)$/.test(paymentRequest)) {
+  if (typeof paymentRequest !== 'string' || paymentRequest.length > longestInvoiceText ||
+      !/^(ln[a-z0-9]+|LN[A-Z0-9]+)$/.test(paymentRequest)) {
     return { status: 'refund-invoice-invalid' };
   }
   const invoiceText = paymentRequest.toLowerCase();
   const response = readFixtureLookup({ method: 'GET', path: `/v1/payreq/${invoiceText}` });
   if (response === null || response === undefined) return { status: 'refund-invoice-invalid' };
   const decoded = trusted(response, 'decoded');
-  const expiresAt = 1_000 * (Number(decoded?.timestamp) + Number(decoded?.expiry));
-  if (!hex32.test(decoded?.payment_hash) || !Number.isSafeInteger(expiresAt) || !decoded.features) {
+  const [amountMsat, createdAt, lifetime] = [decoded?.num_msat, decoded?.timestamp, decoded?.expiry].map(int64);
+  const expiresAt = 1_000 * (createdAt + lifetime);
+  if (!hex32.test(decoded?.payment_hash) || amountMsat === null || createdAt === null || lifetime === null ||
+      !Number.isSafeInteger(expiresAt) || !decoded.features) {
     return { status: 'invalid-observation' };
   }
   // A payment of an AMP invoice has a hash of its own, so the refund could not be found by the hash of the invoice.
@@ -53,7 +67,7 @@ function decodeRefundInvoice(paymentRequest, readFixtureLookup) {
   const payoutId = lndFixturePaymentId(decoded.payment_hash);
   return {
     hash: decoded.payment_hash,
-    refundInvoice: { payoutId, paymentRequest: invoiceText, amountMsat: Number(decoded.num_msat), expiresAt, closedChannels: [] },
+    refundInvoice: { payoutId, paymentRequest: invoiceText, amountMsat, expiresAt, closedChannels: [] },
   };
 }
 
@@ -139,7 +153,8 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       const state = outcomes.get(payment?.status);
       if (state === undefined || payment.payment_hash !== hash) return result('invalid-observation');
       if (refundInvoice !== null && state !== 'failed' && (refundInvoice.paymentRequest !== null || refundInvoice.failedSince !== null)) {
-        journal.notePayoutSeen(payoutId);
+        const failure = journal.notePayoutSeen(payoutId);
+        if (failure !== null) throw new TypeError('The ledger must drop an earlier failure once the refund is on its way or paid');
       }
       // Money on its way for anything but the open approval would be paid beside it.
       if (state === 'in-flight') return result(['open', 'paid'].includes(recorded) ? 'payout-in-flight' : 'payout-conflict');
@@ -148,12 +163,16 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         const { collectedMsat: recordedMsat, amountMsat } = known;
         return { ...result(recordedMsat === amountMsat ? 'payout-confirmed' : 'payout-partly-paid'), recordedMsat, collectedMsat: collectedMsat(payment) };
       }
+      if (positiveInt64(payment.value_msat) !== known.amountMsat) return result('invalid-observation');
       if (state === 'failed') {
         if (refundInvoice === null) {
           return result({ open: 'refund-invoice-missing', paid: 'payout-conflict', failed: 'payout-failed' }[recorded]);
         }
         const { expiresAt, failedSince: seenAt } = refundInvoice;
         const failedSince = seenAt !== null && seenAt <= askedAt ? seenAt : journal.notePayoutSeen(payoutId, askedAt);
+        if (!Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(failedSince)) {
+          throw new TypeError('The ledger must return the expiry and the first failure in milliseconds');
+        }
         if (askedAt < Math.max(expiresAt, failedSince) + refundFailureMarginMs) return result('payout-failed-waiting');
         let closed;
         try {
@@ -166,7 +185,7 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       }
       const observation = {
         orderId, paymentId, payoutId, destination, network: fixtureProfile.network, provider: fixtureProfile.receiver, state,
-        amountMsat: Number(payment.value_msat),
+        amountMsat: known.amountMsat,
       };
       if (state === 'confirmed') {
         // The preimage is the receipt. Only the owner of the refund invoice could release it.

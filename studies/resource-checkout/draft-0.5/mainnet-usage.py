@@ -287,7 +287,7 @@ def measure(rows, start, end):
                     "receives": len(within(wide)), "accounts": len({block["a"] for _, block in within(wide)})}}
 
     fuses, cancels, results, refunds = {}, [], {}, defaultdict(list)
-    for height, moment, _, _, _, blocks in rows:
+    for height, moment, _, _, _, blocks in window:
         for block in blocks:
             if block["k"] == USER_SEND and block["to"] == PLASMA:
                 data = payload(block)
@@ -365,6 +365,8 @@ def main():
     parser.add_argument("--cache", required=True, type=pathlib.Path)
     parser.add_argument("--nodes", default=",".join(NODES))
     options = parser.parse_args()
+    if options.days < 1:
+        parser.error("--days must be positive")
     nodes = options.nodes.split(",")
     start = int(datetime.datetime.combine(options.start, datetime.time(), datetime.timezone.utc).timestamp())
     end = start + options.days * 86400
@@ -373,8 +375,6 @@ def main():
         raise SystemExit("The window has not ended yet")
     low, high = (call(nodes[0], "ledger.getMomentumBeforeTime", [moment])["height"] for moment in (start, end))
     fetch(nodes, options.cache, low, high)
-    if options.days < 1:
-        parser.error("--days must be positive")
     result = {"first_day": options.start.isoformat(), "days": options.days, "deadline_seconds": DEADLINE}
     print(json.dumps(result | measure(load(options.cache, low, high), start, end), indent=2))
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## Draft 0.5.1 corrections
+
+- Read the amounts, fees and times of a refund strictly. A fee that came as an empty text counted as 0, so a refund that had lost a small part could look complete, and an empty expiry could open a claim too early. LND does not send such answers.
+- Refuse a refund invoice that is longer than LND can read before it becomes part of a request.
+- Keep the limits of a refund and the reading of LND's numbers in files of their own. The refund reader no longer depends on the journal, so it can be reviewed without Zenon. It also checks the amount itself now, and stops at a ledger that does not return the times it needs.
+- Name the earlier reports in LND's own tracker. Several things that the trial showed had been reported there before.
+- Count Fuses and cancellations on mainnet only inside the window. The momentum before it was read too. It held no block, so the totals stay the same. The script also checks `--days` before it asks a node.
+- Name the LND version of the trial in the machine-readable evidence, and check it against the recorded answers.
+- Add nothing new to the checkout until the card is decided.
+
 ## Draft 0.5.1 deliveries that are final
 
 - Record that the Fuse of a delivery is final. A rollback of up to 30 momentums can still move or remove a delivered Fuse, so each one has to be checked again. The report did not show which ones were still waiting for that. Now it names the height for the check until the result is recorded or the cancellation starts.

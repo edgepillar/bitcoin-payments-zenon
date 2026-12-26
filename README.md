@@ -21,7 +21,7 @@ Some results help anyone who takes or refunds Lightning payments with LND. They 
 - A lookup shows the preimage of an unpaid invoice, even with a credential that can do nothing else.
 - LND can collect a second payment of a paid invoice if the payer sends the preimage along.
 
-The same page lists what an operator has to set up before real payments.
+Some of this was [reported to LND before](studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md#what-lnds-tracker-already-had). The same page lists what an operator has to set up before real payments, and how to [review the refund reader](studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md#review-the-refund-reader-without-zenon) without reading anything about Zenon.
 
 ## Documents
 

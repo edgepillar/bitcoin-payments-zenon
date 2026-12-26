@@ -88,7 +88,7 @@ A momentum took 11 seconds on average until 14 November and has taken 15 since t
 - **Pilot:** the [plan](../docs/experiment-plan.md#a-bounded-feasibility-pilot) wants at least ten paying participants within 30 days. In the last 30 days five accounts were sent ZNN by another account, and 37 fall under the wider reading. Ten payers look out of reach at that level. Earlier months were busier, with up to 27 and 210 accounts, so the count should be repeated before a final decision on a pilot.
 - **Agent card:** 70 pairs of blocks with proof of work fit it in 90 days, among all accounts, and 255 with late receives. In our judgement this speaks for stopping this card too.
 - **Interviews:** they stay useful, because only people can describe a need that never reaches the chain. A [rule written before the first answer was evaluated](draft-0.5-discovery-appendix.md#when-the-card-stops) says which answers would keep the card alive and when it stops.
-- **Development:** more work on this checkout should wait for such a need or for a much busier network. The Lightning recovery cases are useful without the card.
+- **Development:** more work on this checkout should wait for such a need or for a much busier network. The Lightning recovery cases are useful without the card. On 25 December the journal still got one part that only a Zenon provider needs, a record of final deliveries. Until the card is decided, the checkout gets corrections but nothing new.
 
 ## Limits
 

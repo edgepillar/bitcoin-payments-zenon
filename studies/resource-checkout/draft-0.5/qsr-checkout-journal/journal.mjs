@@ -8,9 +8,12 @@ import {
   normalizeFixtureObserverIds, projectFixtureAccountBlock, projectFixtureBuyerReceive, projectFixtureCancellation,
   projectFixtureFusion, readFixtureObservationAgreement,
 } from './synthetic-zenon-observations.mjs';
+import {
+  longestInvoiceText, longestRefundInvoiceMs, PayoutConflictError, refundFailureMarginMs, RefundPayableError,
+} from './refund-rules.mjs';
 import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-plasma.mjs';
 
-export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier };
+export { fixtureCancelFuseProfile, fixtureFuseProfile, fixtureProfile, isFixtureId, normalizeFixtureAccountFrontier, PayoutConflictError };
 
 // Since v26 a recorded return keeps its lot committed until it is final. Since v28 a refund can be paid in part, and money
 // that arrives after the settlement has a claim of its own. Since v30 the journal keeps the invoice of an approved refund,
@@ -20,10 +23,6 @@ const providerPlasmaSchemaVersion = 33;
 const deliveryWindowMs = 120_000;
 const lndForwardSkewMs = 1_000;
 export class SettlementTimeError extends Error {}
-/** A payout that has a known outcome already is reported with another one. The customer may have been paid twice. */
-export class PayoutConflictError extends Error {}
-/** A refund is reported as failed while its invoice can still be paid. */
-export class RefundPayableError extends Error {}
 const providerPriceScale = 1_000n;
 // A go-zenon node refuses to roll back more than 30 momentums, so a block this deep is final.
 const finalDepth = 30;
@@ -449,22 +448,11 @@ function readRefundInvoice(db, payoutId) {
   return row ? { ...row, closedChannels: JSON.parse(row.closedChannels) } : null;
 }
 
-/**
- * LND refuses an expired invoice by its own clock, which may run behind this one. It also reports a failure a moment before it
- * lists the channel that caused it. So a failure counts only this long after both.
- */
-export const refundFailureMarginMs = 60_000;
-/** A failed refund blocks its claim until its invoice has expired. LND's invoices live for one day by default. */
-export const longestRefundInvoiceMs = 90_000_000;
-
-// LND reads no invoice that is longer than this.
-const longestInvoice = 7_089;
-
 function checkRefundInvoice(invoice, payoutId, amountMsat, createdAt, now) {
   const { paymentRequest, expiresAt, closedChannels } = invoice;
   // The payout is looked up by its payment hash. Another invoice would be paid without anybody noticing.
   requireCondition(invoice.payoutId === payoutId, 'the refund invoice belongs to another payout');
-  requireCondition(typeof paymentRequest === 'string' && paymentRequest.length <= longestInvoice && /^ln[a-z0-9]+$/.test(paymentRequest),
+  requireCondition(typeof paymentRequest === 'string' && paymentRequest.length <= longestInvoiceText && /^ln[a-z0-9]+$/.test(paymentRequest),
     'the text of the refund invoice is required in small letters');
   // What is owed can have changed since the invoice was checked, and LND pays whatever an invoice asks for.
   requireCondition(invoice.amountMsat === amountMsat, 'the refund invoice asks for another amount');

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createJournal, readReconciliation, reopenJournal } from '../qsr-checkout-journal/journal.mjs';
+import { createJournal, PayoutConflictError, readReconciliation, reopenJournal } from '../qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import { lndFixturePaymentId } from './lnd-lookup.mjs';
 import { checkLndFixtureRefundInvoice, createLndFixturePayoutObserver, readLndFixtureRefundInvoice } from './lnd-payout.mjs';
@@ -143,9 +143,16 @@ test('an answer that does not fit the approved refund changes nothing', (t) => {
     answer(preimage, 'FAILED', { value_msat: '11999' }),
     answer(preimage, 'SUCCEEDED', { payment_hash: 'c3'.repeat(32) }),
     answer(preimage, 'SUCCEEDED', { value_msat: '11999' }),
-    answer(preimage, 'SUCCEEDED', { value_msat: undefined }),
+    ...[undefined, '', amountMsat].map((value_msat) => answer(preimage, 'SUCCEEDED', { value_msat })),
     ...[undefined, [{ status: 'SUCCEEDED' }], [{ status: 'SUCCEEDED', route: { total_amt_msat: '12000' } }]].map((htlcs) =>
       answer(preimage, 'SUCCEEDED', { htlcs })),
+    // An empty fee is not a fee of 0. Otherwise this refund would look complete, although 5 msat are missing.
+    ...['', null, undefined, '-7', '07', 7, '12002'].map((total_fees_msat) => answer(preimage, 'SUCCEEDED', {
+      htlcs: [{ status: 'SUCCEEDED', route: { total_amt_msat: '12002', total_fees_msat } }],
+    })),
+    ...['', amountMsat].map((total_amt_msat) => answer(preimage, 'SUCCEEDED', {
+      htlcs: [part('SUCCEEDED', amountMsat), { status: 'SUCCEEDED', route: { total_amt_msat, total_fees_msat: '0' } }],
+    })),
     answer(preimage, 'SUCCEEDED', { payment_preimage: noPreimage }),
     answer(preimage, 'SUCCEEDED', { payment_preimage: undefined }),
     ...['SUCCEEDED', 'IN_FLIGHT'].flatMap((status) => [
@@ -426,6 +433,8 @@ test('an approval takes only an invoice that fits it, and an older one can get i
     },
   });
   assert.deepEqual([read(null).status, read({ expiry: undefined }).status, read({}, 'lnbc1/..').status], ['refund-invoice-invalid', 'invalid-observation', 'refund-invoice-invalid']);
+  // With an expiry of 0 the claim would open while the refund can still be paid.
+  assert.equal(read({ expiry: '' }).status, 'invalid-observation');
   assert.equal(readLndFixtureRefundInvoice({ paymentRequest: 'lnbc1', readFixtureLookup: () => { throw new Error('refused'); } }).status, 'unavailable');
   // An invoice of another refund for the same amount is refused.
   assert.throws(() => f.journal.beginCompensation({ ...older, refundInvoice: read({ payment_hash: sha256(first) }).refundInvoice }), /belongs to another payout/);
@@ -502,6 +511,91 @@ test('a failure is left to the operator when a channel closed after the check of
   assert.equal(f.observe(approval, failed, { forced: ['old:0'] }), 'payout-failed');
 });
 
+/** A reader on a ledger in memory that holds one approved refund. The changes replace what the ledger answers. */
+function onSmallLedger(preimage, changes = {}) {
+  const payout = {
+    status: 'open', decided: false, replaceable: false, amountMsat, paymentId, destination: 'customer',
+    refundInvoice: { paymentRequest: 'lnbcrt1fixture', expiresAt, closedChannels: ['old:0'], failedSince: null, ...changes.invoice },
+  };
+  const ledger = {
+    readPayoutStatus: () => structuredClone(payout),
+    notePayoutSeen(_, failedAt = null) {
+      Object.assign(payout.refundInvoice, { paymentRequest: null, failedSince: failedAt });
+      return failedAt;
+    },
+    observeCompensation(_, { payoutId, state, receiptId }) {
+      if (payout.status === 'paid' && state === 'failed') throw new PayoutConflictError();
+      payout.status = state === 'confirmed' ? 'paid' : 'failed';
+      return { payoutId, payoutReceiptId: receiptId, failed: state === 'failed' };
+    },
+    ...changes.calls,
+  };
+  let [now, lookup] = [0];
+  const reader = createLndFixturePayoutObserver({ journal: ledger, clock: () => now, readFixtureLookup: (request) => lookup(request) });
+  return {
+    payout,
+    look(at, status, fields, channels = { closed: ['old:0'] }) {
+      now = at;
+      lookup = withChannels(status === null ? () => null : answer(preimage, status, fields), channels);
+      return reader.observePayout({ orderId, payoutId: lndFixturePaymentId(sha256(preimage)) }).status;
+    },
+  };
+}
+
+test('the reader needs no journal, only a ledger that answers three calls', () => {
+  const failed = onSmallLedger('fb'.repeat(32));
+  for (const [at, status, expected, channels] of [
+    [11_500, null, 'payout-unknown'], [11_500, 'IN_FLIGHT', 'payout-in-flight'], [11_500, null, 'payout-forgotten'],
+    [11_500, 'FAILED', 'payout-failed-waiting'], [invoiceClosedAt - 1, 'FAILED', 'payout-failed-waiting'],
+    // A new attempt starts the minute again.
+    [invoiceClosedAt, 'IN_FLIGHT', 'payout-in-flight'], [invoiceClosedAt + 1, 'FAILED', 'payout-failed-waiting'],
+    [invoiceClosedAt + 60_001, 'FAILED', 'payout-failed-channel-closed', { closed: ['old:0', 'new:0'] }],
+    [invoiceClosedAt + 60_001, 'FAILED', 'payout-failed'],
+  ]) assert.equal(failed.look(at, status, {}, channels), expected, `${at} ${status}`);
+  assert.equal(failed.payout.status, 'failed');
+  const paid = onSmallLedger('fc'.repeat(32));
+  assert.deepEqual([paid.look(11_500, 'SUCCEEDED'), paid.look(expiresAt, 'FAILED'), paid.look(invoiceClosedAt, 'FAILED')],
+    ['payout-confirmed', 'payout-failed-waiting', 'payout-conflict']);
+  // Everything that somebody has to read beside the reader itself.
+  const modules = new Set();
+  const visit = (url) => {
+    if (modules.has(url.href)) return;
+    modules.add(url.href);
+    for (const [, name] of readFileSync(url, 'utf8').matchAll(/ from '(.+?)';/g)) {
+      if (name.startsWith('.')) visit(new URL(name, url));
+      else assert.equal(name, 'node:crypto');
+    }
+  };
+  visit(new URL('./lnd-payout.mjs', import.meta.url));
+  assert.deepEqual([...modules].map((href) => href.split('/').at(-1)).sort(),
+    ['fixture-profiles.mjs', 'lnd-payout.mjs', 'lnd-values.mjs', 'refund-rules.mjs']);
+});
+
+test('the reader stops at a ledger that would open or close a claim wrongly', () => {
+  const preimage = 'fb'.repeat(32);
+  const stops = (changes, steps, message) => {
+    const { payout, look } = onSmallLedger(preimage, changes);
+    for (const step of steps.slice(0, -1)) look(...step);
+    assert.throws(() => look(...steps.at(-1)), message);
+    assert.equal(payout.status, 'open');
+  };
+  // Without these times the claim would open while the refund can still be paid.
+  stops({ calls: { notePayoutSeen() {} } }, [[11_500, 'FAILED']], /expiry and the first failure/);
+  for (const time of [undefined, null, '20000', NaN]) stops({ invoice: { expiresAt: time } }, [[11_500, 'FAILED']], /expiry and the first failure/);
+  // An older failure would make a new one count at once, before LND lists the channel that caused it.
+  let first = null;
+  const keepsFirst = { notePayoutSeen: (_, failedAt = null) => { first ??= failedAt; return first; } };
+  stops({ calls: keepsFirst }, [[11_500, 'FAILED'], [invoiceClosedAt, 'IN_FLIGHT']], /drop an earlier failure/);
+  // This ledger does not compare the amount itself.
+  for (const status of ['SUCCEEDED', 'FAILED']) {
+    const { payout, look } = onSmallLedger(preimage);
+    for (const amount of [5_000, amountMsat + 1]) {
+      assert.equal(look(invoiceClosedAt, status, { value_msat: String(amount), htlcs: [part(status, amount)] }), 'invalid-observation');
+    }
+    assert.equal(payout.status, 'open');
+  }
+});
+
 test('a refund invoice is checked before its approval', () => {
   const hash = sha256('fb'.repeat(32));
   const decoded = { payment_hash: hash, num_msat: '12000', timestamp: '10', expiry: '10', features: { 9: {} } };
@@ -536,11 +630,15 @@ test('a refund invoice is checked before its approval', () => {
     [{ fields: { features: { 31: {} } } }, 'refund-invoice-invalid'],
     [{ fields: { features: undefined } }, 'invalid-observation'],
     [{ fields: { payment_hash: 'short' } }, 'invalid-observation'],
-    [{ fields: { expiry: undefined } }, 'invalid-observation'],
+    ...['num_msat', 'timestamp', 'expiry'].flatMap((name) => [undefined, null, '', '-1', 10].map((value) =>
+      [{ fields: { [name]: value } }, 'invalid-observation'])),
+    [{ fields: { timestamp: '9007199254740991' } }, 'invalid-observation'],
     [{ envelope: { network: 'fixture-other-network' } }, 'invalid-observation'],
     [{ envelope: { issuer: 'fixture-other-provider' } }, 'invalid-observation'],
     // The customer must not be able to turn the text into another request.
-    ...['', 'lnbc1/../../channels', 'lnbc1?x=1', 'LnBc1', 'http', ['lnbc1']].map((request) => [{ request }, 'refund-invoice-invalid']),
+    ...['', 'lnbc1/../../channels', 'lnbc1?x=1', 'LnBc1', 'http', ['lnbc1'], 'lnbc'.padEnd(7_090, '1')].map((request) =>
+      [{ request }, 'refund-invoice-invalid']),
+    [{ request: 'lnbc'.padEnd(7_089, '1') }, 'refund-ready'],
   ]) assert.equal(check(options).status, status, JSON.stringify(options));
   assert.equal(checkLndFixtureRefundInvoice({
     paymentRequest: 'lnbc1', owedMsat: amountMsat, clock: () => 0, minLifetimeMs: 0,

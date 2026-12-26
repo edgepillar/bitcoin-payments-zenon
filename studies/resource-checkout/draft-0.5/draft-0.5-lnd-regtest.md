@@ -72,6 +72,35 @@ If a refund turns out to be paid beside another one, the reader reports `payout-
 
 Four claims from the trial went through the reader on the real nodes. The journal was opened again for every look at a refund, as after a restart. The 1,500 sats were refunded in the second attempt, after the customer had canceled the first invoice. The second attempt ran into its time limit and still succeeded. A claim of 500 sats was refunded over the other channel. The other two are the last two rows of the table. The reader left both claims to the operator, the last one even after the invoice had expired.
 
+## What LND's tracker already had
+
+We searched it on 26 December 2026, after the trial. Several of these points had been reported before:
+
+| Point | Earlier report |
+| --- | --- |
+| A success with the reason of a failure | [#8884](https://github.com/lightningnetwork/lnd/issues/8884), open since 2024. LND's developers call it expected and [advise to go by `status`](https://github.com/lightningnetwork/lnd/issues/8884#issuecomment-2753345520). It also happens with `FAILURE_REASON_CANCELED`, and [#11829](https://github.com/lightningnetwork/lnd/issues/11829) reported it again in December 2026. |
+| A payment on its way that looks failed | [#7621](https://github.com/lightningnetwork/lnd/issues/7621), closed as a misunderstanding. One user reported that a second attempt only said the invoice had expired. The user then paid back another way, and the first attempt completed later. |
+| The preimage of an unpaid invoice | [#11196](https://github.com/lightningnetwork/lnd/issues/11196), open. According to its author, LND's security team does not see a security issue, because it takes a credential in the first place. |
+| The total of a canceled invoice | [#9436](https://github.com/lightningnetwork/lnd/issues/9436), open since 2025 |
+| No limit on overpayment | [#7634](https://github.com/lightningnetwork/lnd/issues/7634), open since 2023. The rule in BOLT 4 is only a recommendation. |
+| A paid invoice that is paid again | [#2208](https://github.com/lightningnetwork/lnd/issues/2208) from 2018 and [#6791](https://github.com/lightningnetwork/lnd/issues/6791) from 2022, both closed. They had another cause, payments without the secret that every invoice carries today. |
+
+We found no report of a second payment that carries the preimage, nor of the two refunds with a closed channel: the success that is not complete, and the failure although the customer collected everything. That does not make them new, and it does not mean that LND is wrong.
+
+## Review the refund reader without Zenon
+
+The reader needs neither the journal nor anything from Zenon. It is one [file of about 200 lines](qsr-checkout-profiles/lnd-payout.mjs) with three short ones beside it: the [limits](qsr-checkout-journal/refund-rules.mjs), the [reading of numbers](qsr-checkout-profiles/lnd-values.mjs), and the [names in the fixtures](qsr-checkout-journal/fixture-profiles.mjs), where only `network` and `receiver` matter here. It expects each answer of LND wrapped with these two names, for example as `{ network, issuer, payment }`. It asks a ledger for three things:
+
+| Call | What the ledger has to do |
+| --- | --- |
+| `readPayoutStatus()` | Return the approved amount and destination, the recorded outcome with any decision of an operator, and the refund invoice. That holds its expiry in milliseconds, the channels that were closed before the refund, and since when it is seen as failed. |
+| `notePayoutSeen()` | Save that LND knew the refund and remove the text of its invoice, so that nobody sends it again. With a time, save it as the first failure and return the time that counts. Without one, drop an earlier failure and return `null`, because a new attempt is on its way. |
+| `observeCompensation()` | Record a success or a final failure in one transaction and return it. Refuse a failure while the invoice can still be paid, and any outcome that contradicts the record or meets another approved refund of the same claim. |
+
+The reader stops with an error if one of these times is missing, and it accepts no payment of another amount than the approved one. It cannot notice everything. The ledger alone has to make sure that a claim has one approved refund at a time and that each one is sent once. In the journal `beginCompensation()` does that. Two of the [packaged cases](qsr-checkout-profiles/lnd-payout.test.mjs) run the reader on a small ledger in memory.
+
+The question that we cannot answer ourselves: when does an operator of LND treat a refund as failed for good?
+
 ## What an operator has to set up
 
 1. **Create the invoice first and record the quote second.** Show the invoice to the customer only after both. If the process stops in between, an invoice is left that nobody knows, and it expires. In the other order an order can be left without an invoice, and it stays in `openInvoices` for good. If it is certain that no invoice was ever created, close such an order with `recordCanceledInvoice()`. A refused quote leaves an unused invoice too, so limit quote requests first.

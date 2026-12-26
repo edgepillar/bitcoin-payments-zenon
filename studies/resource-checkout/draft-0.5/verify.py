@@ -294,6 +294,16 @@ def verify_fixture(manifest, data):
         "Inconsistent QSR balance or journal hold",
     )
 
+    trial = evidence["reference_profiles"]["lightning-trial"]
+    recorded = data[str(STUDY / trial["fixture"])]
+    answers = parse_json(recorded)
+    require(
+        trial["fixtureSha256"] == sha256(recorded) and trial["date"] == answers["date"]
+        and answers["lnd"] == trial["release"][1:] + " commit=" + trial["release"]
+        and answers["bitcoind"] == "/Satoshi:" + trial["bitcoinCore"][1:] + "/",
+        "The trial record does not match its recorded answers",
+    )
+
     offer = evidence["offer"]
     require(
         offer["card"] == OFFER and offer["terms_sha256"] == sha256(data[str(STUDY / OFFER)])

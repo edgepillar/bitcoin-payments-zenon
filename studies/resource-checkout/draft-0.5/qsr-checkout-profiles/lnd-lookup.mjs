@@ -1,37 +1,15 @@
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import { createSyntheticLightningObserver } from '../qsr-checkout-journal/synthetic-lightning-observer.mjs';
+import { lndFixturePaymentId, lookupHash, positiveInt64 } from './lnd-values.mjs';
+
+export { lndFixturePaymentId };
 
 // Mirrors the journal's forward bound for an LND clock that runs behind the journal clock.
 const lndBackwardSkewMs = 1_000;
-const identity = /^fixture-lnd-([a-z0-9]{50})$/;
 const states = new Map([
   ['OPEN', 'open'], ['ACCEPTED', 'held'], ['PENDING_SETTLE', 'held'], ['CANCELED', 'canceled'], ['SETTLED', 'settled'],
 ]);
 const htlcStates = new Set(['ACCEPTED', 'PENDING_SETTLE', 'SETTLED', 'CANCELED', 'FAILED']);
-
-/** Encode all 32 bytes of a synthetic payment hash as a journal fixture ID. */
-export function lndFixturePaymentId(hash) {
-  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
-    throw new TypeError('A 32-byte lowercase hexadecimal fixture hash is required');
-  }
-  return `fixture-lnd-${BigInt(`0x${hash}`).toString(36).padStart(50, '0')}`;
-}
-
-/** Decode such an ID. Anything else gives null. */
-export function lookupHash(paymentId) {
-  const match = identity.exec(paymentId);
-  if (match === null) return null;
-  let hash = 0n;
-  for (const digit of match[1]) hash = 36n * hash + BigInt(parseInt(digit, 36));
-  const hex = hash.toString(16);
-  return hex.length <= 64 ? hex.padStart(64, '0') : null;
-}
-
-function positiveInt64(value) {
-  if (typeof value !== 'string' || !/^[1-9][0-9]{0,15}$/.test(value)) return null;
-  const number = Number(value);
-  return Number.isSafeInteger(number) ? number : null;
-}
 
 // LND's own total can include HTLCs that are still pending. A canceled invoice keeps whatever was collected before it
 // failed. So only the HTLCs that LND reports as settled count as money received.
