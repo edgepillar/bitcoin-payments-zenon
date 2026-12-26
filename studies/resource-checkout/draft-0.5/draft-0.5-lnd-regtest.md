@@ -99,7 +99,7 @@ The reader needs neither the journal nor anything from Zenon. It is one [file of
 
 This describes the reader for a review. It is no specification for a ledger of your own. The reader accepts only a payment of the approved amount and stops at a missing expiry, but it relies on the ledger for the rest. For example, a claim must never have two approved refunds at a time, a refund must be sent only once, and a success that shows up after a recorded failure must still count. The [journal](qsr-checkout-journal/journal.mjs) does that, and its [rules for failed refunds](README.md#failed-payouts) say what an operator has to do. Two of the [packaged cases](qsr-checkout-profiles/lnd-payout.test.mjs) run the reader on a small ledger in memory, which leaves these rules out.
 
-The question that we cannot answer ourselves: when does an operator of LND treat a refund as failed for good?
+One question we cannot answer ourselves: when does an operator of LND treat a refund as failed for good? [Answers are welcome in issue #41](https://github.com/edgepillar/bitcoin-payments-zenon/issues/41).
 
 ## What an operator has to set up
 

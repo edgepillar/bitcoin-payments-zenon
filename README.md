@@ -23,6 +23,8 @@ Some results help anyone who takes or refunds Lightning payments with LND. They 
 
 Some of this was [reported to LND before](studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md#what-lnds-tracker-already-had). The same page lists what an operator has to set up before real payments, and how to [review the refund reader](studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md#review-the-refund-reader-without-zenon) without reading anything about Zenon.
 
+Do you send refunds or payouts with LND? Please [tell us when you treat one as failed for good](https://github.com/edgepillar/bitcoin-payments-zenon/issues/41).
+
 ## Documents
 
 | Read | Purpose |

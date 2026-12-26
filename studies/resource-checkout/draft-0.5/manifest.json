@@ -13,9 +13,9 @@
       "sha256": "f3236890e5916614e9b16a02b54488c0da4489a9c9474a9019fd36d2aeca4413"
     },
     {
-      "bytes": 5497,
+      "bytes": 5659,
       "path": "README.md",
-      "sha256": "567322a4e8e2007b5312908aa8c76b21dbb5068c344ae1be3151722f908b953a"
+      "sha256": "9be168aa63686a81750f22bb11c5839107f2478f6ee7f160c9958abb8c25e57c"
     },
     {
       "bytes": 45118,
@@ -44,8 +44,8 @@
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-lnd-regtest.md",
-      "bytes": 17913,
-      "sha256": "1e108411ccd6c9d0205939c8baa1ea73842a73c07ff57a680f3a3c10781e7091"
+      "bytes": 18008,
+      "sha256": "ce2205b2d37613f6d212631d580ba189566b11da01f685e1b398383425167ec4"
     },
     {
       "path": "studies/resource-checkout/draft-0.5/draft-0.5-mainnet-usage.md",
