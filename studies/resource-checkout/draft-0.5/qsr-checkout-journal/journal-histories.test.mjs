@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fixtureCancelFuseProfile, fixtureProfile } from './fixture-profiles.mjs';
 import { createJournal, PayoutConflictError, readReconciliation, reopenJournal } from './journal.mjs';
+import { PayoutDecidedError } from './refund-rules.mjs';
 import { createSyntheticAgreementReader } from './synthetic-zenon-observations.mjs';
 
 // Random histories interleave several orders with foreign account blocks, chain rollbacks, Plasma price moves, lost
@@ -247,11 +248,15 @@ function createHistory(path, seed, terms) {
     const collectedMsat = pick([0, before, claim.amountMsat, Math.floor(random() * (claim.amountMsat + 1))]);
     const decision = { payoutId: claim.payoutId, receiptId, collectedMsat, decisionId: id('decision') };
     const tell = () => journal.recordPartialPayout(order.orderId, decision);
+    // A program that still holds an older answer of the Lightning node changes nothing.
+    for (const state of before === claim.amountMsat ? ['failed'] : ['failed', 'confirmed']) overrule(order, { ...claim, state, receiptId });
     if (collectedMsat === 0 && !closed(claim)) {
       assert.throws(tell, /can still be paid/);
       return;
     }
-    if ((again ? order.again : order).approval !== undefined || collectedMsat - before > owes) {
+    const mayRecord = recordable(order, claim);
+    assert.equal(mayRecord, (again ? order.again : order).approval === undefined ? owes : 0);
+    if (collectedMsat - before > mayRecord || (again ? order.again : order).approval !== undefined) {
       assert.throws(tell, (error) => error instanceof PayoutConflictError);
       return;
     }
@@ -262,10 +267,14 @@ function createHistory(path, seed, terms) {
     if (again) Object.assign(order.again, { owed: owes + before - collectedMsat, closed: order.again.closed + collectedMsat - before });
     else order.returnedMsat += collectedMsat - before;
     order.parts = order.parts.filter((other) => other !== part);
-    if (collectedMsat === 0) lose(order, claim);
+    if (collectedMsat === 0) lose(order, { ...claim, decided: true });
     else order.parts.push({ ...part, collectedMsat, decisions: [...part.decisions, decision] });
   }
 
+  const overrule = (order, observation) => assert.throws(() => journal.observeCompensation(order.orderId, observation),
+    (error) => error instanceof PayoutDecidedError);
+  // The refund reader calls everything above this amount a conflict.
+  const recordable = (order, { payoutId }) => journal.readPayoutStatus(order.orderId, payoutId).recordableMsat;
   // A refund that was recorded as failed can still turn out to have arrived.
   const lose = (order, claim) => { order.lost = [...(order.lost ?? []), claim]; };
   function arrive(order) {
@@ -277,10 +286,14 @@ function createHistory(path, seed, terms) {
     const all = chance(0.5) || claim.amountMsat === 1;
     const collectedMsat = all ? claim.amountMsat : 1 + Math.floor(random() * (claim.amountMsat - 1));
     const receiptId = id('receipt');
-    const part = { payoutId: claim.payoutId, receiptId, collectedMsat, ...(all ? {} : { decisionId: id('decision') }) };
-    const tell = () => (all
+    // If an operator decided that nothing arrived, it takes another decision.
+    const confirms = all && !claim.decided;
+    if (claim.decided) overrule(order, { ...claim, state: 'confirmed', receiptId });
+    const part = { payoutId: claim.payoutId, receiptId, collectedMsat, ...(confirms ? {} : { decisionId: id('decision') }) };
+    const tell = () => (confirms
       ? journal.observeCompensation(order.orderId, { ...claim, state: 'confirmed', receiptId })
       : journal.recordPartialPayout(order.orderId, part));
+    assert.equal(recordable(order, claim), approved ? 0 : owes);
     if (approved || collectedMsat > owes) {
       assert.throws(tell, (error) => error instanceof PayoutConflictError);
       return;
@@ -289,9 +302,9 @@ function createHistory(path, seed, terms) {
     order.lost = order.lost.filter((other) => other !== claim);
     order.arrived = true;
     // A refund that pays its claim exactly is the approved one again. Any other one is recorded as a part.
-    if (!all || collectedMsat !== owes) keep(order, claim, part);
+    if (!confirms || collectedMsat !== owes) keep(order, claim, part);
     if (again) Object.assign(order.again, { owed: owes - collectedMsat, closed: order.again.closed + collectedMsat });
-    else if (all && collectedMsat === owes) {
+    else if (confirms && collectedMsat === owes) {
       const { approvalId, payoutId, destination } = claim;
       Object.assign(order, { approval: { approvalId, payoutId, destination }, refunded: owes, receiptId });
     } else order.returnedMsat = (order.returnedMsat ?? 0) + collectedMsat;

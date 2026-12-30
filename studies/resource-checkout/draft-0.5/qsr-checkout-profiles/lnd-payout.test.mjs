@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createJournal, PayoutConflictError, readReconciliation, reopenJournal } from '../qsr-checkout-journal/journal.mjs';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
+import { PayoutDecidedError } from '../qsr-checkout-journal/refund-rules.mjs';
 import { lndFixturePaymentId } from './lnd-lookup.mjs';
 import { checkLndFixtureRefundInvoice, createLndFixturePayoutObserver, readLndFixtureRefundInvoice } from './lnd-payout.mjs';
 
@@ -196,8 +197,10 @@ test('a refund that lost a part is not confirmed', (t) => {
   assert.throws(() => decide(0, 'fixture-payout-nothing'), /can still be paid/);
   f.time(invoiceClosedAt);
   decide(0, 'fixture-payout-nothing');
-  const { status: nothing, recordedMsat: none } = f.read(approval, answer(preimage, 'SUCCEEDED'));
-  assert.deepEqual([nothing, none, f.owed(), f.paid()], ['payout-partly-paid', 0, '12000', '0']);
+  for (const [response, arrived] of [[seen, 7_000], [answer(preimage, 'SUCCEEDED'), 12_000]]) {
+    const nothing = f.read(approval, response);
+    assert.deepEqual([nothing.status, nothing.recordedMsat, nothing.collectedMsat, f.owed(), f.paid()], ['payout-partly-paid', 0, arrived, '12000', '0']);
+  }
   assert.equal(f.observe(approval, answer(preimage, 'FAILED')), 'payout-failed-waiting');
   decide(7_000, 'fixture-payout-after-all');
   const second = 'fc'.repeat(32);
@@ -221,8 +224,9 @@ test('a refund that arrived although it was recorded as failed can be recorded u
   // Recorded parts that add up to the whole refund are reported like any other paid refund.
   const again = f.approve(2, second, { reason: 'paid-again', amountMsat: 1_000 });
   const small = (status, amount) => answer(second, status, { value_msat: '1000', htlcs: [part(status, amount)] });
-  f.journal.recordPartialPayout(orderId, { payoutId: again.payoutId, receiptId: lndFixturePaymentId(second), collectedMsat: 400, decisionId: 'fixture-small' });
-  f.journal.observeCompensation(orderId, { ...again, state: 'confirmed', receiptId: lndFixturePaymentId(second) });
+  for (const [collectedMsat, decisionId] of [[400, 'fixture-small'], [1_000, 'fixture-small-rest']]) {
+    f.journal.recordPartialPayout(orderId, { payoutId: again.payoutId, receiptId: lndFixturePaymentId(second), collectedMsat, decisionId });
+  }
   assert.deepEqual([f.observe(again, small('SUCCEEDED', 400)), f.owed(), f.paid()], ['payout-confirmed', '0', '13000']);
 });
 
@@ -513,10 +517,67 @@ test('a failure is left to the operator when a channel closed after the check of
   assert.equal(f.observe(approval, failed, { forced: ['old:0'] }), 'payout-failed');
 });
 
+test('what an operator decides while the reader handles its answer stays', (t) => {
+  const [preimage, second] = ['fb'.repeat(32), 'fc'.repeat(32)];
+  const receipt = lndFixturePaymentId(preimage);
+  for (const [name, status, amounts, expected, owed, { receiptId = receipt, approvesNext = false } = {}] of [
+    ['part', 'SUCCEEDED', [7_000], ['payout-partly-paid', 7_000, amountMsat], '5000'],
+    ['nothing', 'SUCCEEDED', [7_000, 0], ['payout-partly-paid', 0, amountMsat], '12000'],
+    ['failure', 'FAILED', [7_000], ['payout-partly-paid', 7_000, 0], '5000'],
+    // Another receipt than the one of LND does not stop the reader.
+    ['all', 'SUCCEEDED', [7_000, amountMsat], ['payout-confirmed', amountMsat, amountMsat], '0', { receiptId: 'fixture-other-receipt' }],
+    // The rest is already on its way with another refund, so the customer may be paid twice.
+    ['next', 'SUCCEEDED', [7_000], ['payout-conflict', 7_000, amountMsat], '5000', { approvesNext: true }],
+  ]) {
+    const f = claim(t, `decided-${name}`);
+    const refund = f.approve(1, preimage);
+    f.failFirst(refund, preimage);
+    // The operator writes over another connection, after this reader has looked at the refund and before it records its answer.
+    const operator = reopenJournal(f.path, { clock: () => invoiceClosedAt });
+    t.after(() => operator.close());
+    let next;
+    const decide = () => {
+      for (const [number, collectedMsat] of amounts.entries()) {
+        operator.recordPartialPayout(orderId, { payoutId: refund.payoutId, receiptId, collectedMsat, decisionId: `fixture-decision-${number}` });
+      }
+      if (approvesNext) next = f.approve(2, second, { amountMsat: 5_000 });
+    };
+    const journal = {
+      readPayoutStatus: (...payout) => f.journal.readPayoutStatus(...payout),
+      notePayoutSeen: (...seen) => f.journal.notePayoutSeen(...seen),
+      observeCompensation(...observation) {
+        decide();
+        return f.journal.observeCompensation(...observation);
+      },
+    };
+    const late = createLndFixturePayoutObserver({
+      journal, clock: () => invoiceClosedAt, readFixtureLookup: withChannels(answer(preimage, status), { closed: ['old:0'] }),
+    });
+    const { status: told, recordedMsat, collectedMsat } = late.observePayout({ orderId, payoutId: refund.payoutId });
+    assert.deepEqual([told, recordedMsat, collectedMsat, f.owed()], [...expected, owed], name);
+    // The next look tells the same, also if the invoice asked for another amount than was approved.
+    const again = (fields) => {
+      const look = f.read(refund, answer(preimage, status, fields));
+      return [look.status, look.recordedMsat, look.collectedMsat];
+    };
+    for (const fields of [{}, { value_msat: '11999' }]) assert.deepEqual(again(fields), expected, name);
+    // The operator compares the two amounts. An answer without a clear one must not look like the same.
+    for (const htlcs of [undefined, [{ status: 'SUCCEEDED', route: {} }]]) {
+      assert.deepEqual(again({ htlcs }), ['invalid-observation', undefined, undefined], name);
+    }
+    if (next) {
+      const paid = { value_msat: '5000', htlcs: [part('SUCCEEDED', 5_000)] };
+      assert.equal(f.observe(next, answer(second, 'SUCCEEDED', paid)), 'payout-confirmed');
+      assert.deepEqual(again({}), expected);
+    }
+    assert.equal(f.owed(), next ? '0' : owed, name);
+  }
+});
+
 /** A reader on a ledger in memory that holds one approved refund. The changes replace what the ledger answers. */
 function onSmallLedger(preimage, changes = {}) {
   const payout = {
-    status: 'open', decided: false, replaceable: false, amountMsat, paymentId, destination: 'customer',
+    status: 'open', amountMsat, paymentId, destination: 'customer',
     refundInvoice: { paymentRequest: 'lnbcrt1fixture', expiresAt, closedChannels: ['old:0'], failedSince: null, ...changes.invoice },
   };
   const ledger = {
@@ -558,6 +619,20 @@ test('the reader needs no journal, only a ledger that answers three calls', () =
   const paid = onSmallLedger('fc'.repeat(32));
   assert.deepEqual([paid.look(11_500, 'SUCCEEDED'), paid.look(expiresAt, 'FAILED'), paid.look(invoiceClosedAt, 'FAILED')],
     ['payout-confirmed', 'payout-failed-waiting', 'payout-conflict']);
+  // A former refund paid more than can still be recorded, so a part of its claim was paid twice. A ledger that does not say how
+  // much that is must not hide it.
+  const former = (status, recorded, recordableMsat, htlcs) => {
+    const { payout, look } = onSmallLedger('fd'.repeat(32));
+    Object.assign(payout, { status, decided: recorded > 0, collectedMsat: recorded, recordableMsat });
+    return look(invoiceClosedAt, 'SUCCEEDED', { htlcs });
+  };
+  for (const [recordableMsat, expected] of [[2_000, 'payout-partly-paid'], [1_999, 'payout-conflict'], [undefined, 'payout-conflict']]) {
+    for (const [status, recorded] of [['failed', 0], ['partly-paid', 5_000]]) {
+      assert.equal(former(status, recorded, recordableMsat, [part('SUCCEEDED', recorded + 2_000)]), expected, status);
+    }
+  }
+  // The customer released the preimage, so this is no failure even if LND names no part that succeeded.
+  assert.deepEqual([former('failed', 0, 0, []), former('failed', 0, 1, [])], ['payout-conflict', 'payout-partly-paid']);
   // Everything that somebody has to read beside the reader itself.
   const modules = new Set();
   const visit = (url) => {
@@ -592,17 +667,19 @@ test('the reader stops at a ledger that would open or close a claim wrongly', ()
   for (const paymentRequest of ['', undefined]) {
     assert.equal(onSmallLedger(preimage, { invoice: { paymentRequest } }).look(11_500, null), 'payout-forgotten');
   }
-  // An operator records a part while the reader still handles its answer. Any other error of the ledger stays visible.
-  for (const [recorded, expected] of [['partly-paid', 'payout-partly-paid'], ['open', null]]) {
-    const { payout, look } = onSmallLedger(preimage, { calls: {
-      observeCompensation() {
-        payout.status = recorded;
-        throw new Error('refused by the ledger');
-      },
-    } });
-    look(11_500, 'FAILED');
-    if (expected === null) assert.throws(() => look(invoiceClosedAt, 'FAILED'), /refused by the ledger/);
-    else assert.equal(look(invoiceClosedAt, 'FAILED'), expected);
+  // An operator decides while the reader still handles its answer. Any other error of the ledger stays visible, also after that.
+  for (const status of ['SUCCEEDED', 'FAILED']) {
+    for (const [error, expected] of [[new PayoutDecidedError('decided'), 'payout-partly-paid'], [new Error('disk full'), null]]) {
+      const { payout, look } = onSmallLedger(preimage, { calls: {
+        observeCompensation() {
+          Object.assign(payout, { status: 'partly-paid', decided: true, collectedMsat: 5_000, recordableMsat: 7_000 });
+          throw error;
+        },
+      } });
+      look(11_500, 'FAILED');
+      if (expected === null) assert.throws(() => look(invoiceClosedAt, status), /disk full/);
+      else assert.equal(look(invoiceClosedAt, status), expected);
+    }
   }
   // This ledger does not compare the amount itself.
   for (const status of ['SUCCEEDED', 'FAILED']) {

@@ -9,7 +9,7 @@ import {
   projectFixtureFusion, readFixtureObservationAgreement,
 } from './synthetic-zenon-observations.mjs';
 import {
-  longestInvoiceText, longestRefundInvoiceMs, PayoutConflictError, refundFailureMarginMs, RefundPayableError,
+  longestInvoiceText, longestRefundInvoiceMs, PayoutConflictError, PayoutDecidedError, refundFailureMarginMs, RefundPayableError,
 } from './refund-rules.mjs';
 import { normalizeFixtureTaskPrice, taskPriceFitsLot } from './synthetic-task-plasma.mjs';
 
@@ -1340,9 +1340,10 @@ class Journal {
   }
 
   /**
-   * What the journal knows about one payout of an order. Its status is `open`, `paid`, `partly-paid` or `failed`. What a former
-   * payout paid can still be recorded while no other one was approved for its claim. Then it is replaceable. It is decided once
-   * an operator recorded what the customer collected, also if that was nothing. The refundInvoice is null if none was approved
+   * What the journal knows about one payout of an order. Its status is `open`, `paid`, `partly-paid` or `failed`. If a former
+   * payout paid more than its collectedMsat, recordableMsat of that can still be recorded. It is what its claim still owes while
+   * no other payout was approved. More than that was paid beside another payout. A former payout is decided once an operator
+   * recorded what the customer collected, also if that was nothing. The refundInvoice is null if none was approved
    * with the payout. It has no paymentRequest any more once the Lightning node knew the payment or the payout has an outcome.
    */
   readPayoutStatus(orderId, payoutId) {
@@ -1363,14 +1364,14 @@ class Journal {
     if (former) {
       const { status, approvalId, destination, collectedMsat = 0, amountMsat } = former;
       return {
-        status, replaceable: claim !== null && claim.payout === null, decided: this.#lastDecision(payoutId) !== undefined,
-        collectedMsat, amountMsat, approvalId, destination, ...terms,
+        status, recordableMsat: claim !== null && claim.payout === null ? claim.owedMsat : 0,
+        decided: this.#lastDecision(payoutId) !== undefined, collectedMsat, amountMsat, approvalId, destination, ...terms,
       };
     }
     if (claim.payout?.payoutId !== payoutId) return null;
     const { payoutReceiptId, approvalId, destination } = claim.payout;
     return {
-      status: payoutReceiptId === null ? 'open' : 'paid', replaceable: false, amountMsat: claim.owedMsat, approvalId, destination, ...terms,
+      status: payoutReceiptId === null ? 'open' : 'paid', amountMsat: claim.owedMsat, approvalId, destination, ...terms,
     };
   }
 
@@ -1497,8 +1498,8 @@ class Journal {
   /**
    * Record the outcome of an approved payout. A confirmed one closes the claim. One that failed for good opens the claim
    * for a new approval. That is refused while its refund invoice can still be paid. If a payout is confirmed that was
-   * recorded as failed or in part, its money counts as well, as long as no other payout was approved. Any other observation
-   * changes nothing.
+   * recorded as failed, its money counts as well, as long as no other payout was approved. What an operator decided stays,
+   * because a program can report an answer from before that decision. Any other observation changes nothing.
    */
   observeCompensation(orderId, observation) {
     return this.#write(() => {
@@ -1513,14 +1514,14 @@ class Journal {
       if (former) {
         const { approvalId, destination, amountMsat, collectedMsat, payoutReceiptId = null, status } = former;
         const known = { approvalId, payoutId, destination, payoutReceiptId, ...(status === 'failed' ? { failed: true } : { collectedMsat }) };
-        if (!matches(former, amountMsat)) return known;
-        requireCondition(state === 'confirmed' || status === 'failed', 'a recorded part is corrected with recordPartialPayout()');
-        if (state === 'failed') return known;
-        requireCondition(payoutReceiptId === null || payoutReceiptId === receiptId, 'payout receipt conflicts with the stored observation');
-        if (collectedMsat === amountMsat) return known;
-        requireCondition(payoutReceiptId !== null || !this.#decisionIdentityUsed(receiptId), 'compensation receipt already in use');
+        if (!matches(former, amountMsat) || (state === 'failed' && status === 'failed')) return known;
+        if (state === 'confirmed' && collectedMsat === amountMsat && payoutReceiptId === receiptId) return known;
+        if (status === 'partly-paid' || this.#lastDecision(payoutId) !== undefined) {
+          throw new PayoutDecidedError('a recorded amount is corrected with recordPartialPayout()');
+        }
+        requireCondition(!this.#decisionIdentityUsed(receiptId), 'compensation receipt already in use');
         const claim = this.#claim(order, former.laterPayment === true, payoutId);
-        if (status === 'failed' && claim !== null && claim.payout === null && claim.owedMsat === amountMsat) {
+        if (claim !== null && claim.payout === null && claim.owedMsat === amountMsat) {
           // It pays the claim exactly, so it is the approved payout again.
           this.#db.prepare('DELETE FROM failed_payouts WHERE payout_id = ?').run(payoutId);
           claim.approve(approvalId, destination);

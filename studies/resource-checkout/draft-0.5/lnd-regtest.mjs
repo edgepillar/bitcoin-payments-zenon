@@ -372,8 +372,12 @@ async function setUp() {
     }));
   }
   await mine(6);
-  await until('every node knows every channel', async () => (await Promise.all(Object.keys(nodes).map((name) =>
-    call(name, 'GET', '/v1/graph')))).every(({ edges }) => edges.filter((edge) => edge.node1_policy && edge.node2_policy).length === 3));
+  // A channel can be known before its nodes are. LND then refuses the payment address of an invoice, because it does not know yet
+  // that the receiver supports one.
+  await until('every node knows every channel and every node', async () => (await Promise.all(Object.keys(nodes).map((name) =>
+    call(name, 'GET', '/v1/graph')))).every(({ edges, nodes: known }) =>
+    edges.filter((edge) => edge.node1_policy && edge.node2_policy).length === 3 &&
+    known.filter(({ features }) => features[14] || features[15]).length === 3));
   say('network ready');
 }
 

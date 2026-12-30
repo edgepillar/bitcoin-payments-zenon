@@ -5,6 +5,11 @@
 - Read the amounts, fees and times of a refund strictly. A fee that came as an empty text counted as 0, so a refund that had lost a small part could look complete, and an empty expiry could open a claim too early. LND does not send such answers.
 - Refuse a refund invoice that is longer than LND can read before it becomes part of a request.
 - Keep the limits of a refund and the reading of LND's numbers in files of their own. The refund reader no longer depends on the journal, so it can be reviewed without Zenon. It also checks the amount itself now, and stops at a ledger that does not return the times it needs. It no longer stops when an operator records a part of a refund while it handles a failure.
+- Keep what an operator recorded with `recordPartialPayout()`. If that happened while the reader was handling a success, the reader closed the claim in full over it. Now only another decision changes a decision, also if everything arrived after all. Before, `confirmed` did that too. A part that was replaced this way in an older journal can still be corrected with a new decision. A 0 cannot, because the refund counts as confirmed there.
+- Report a conflict if LND shows more for a former refund than was recorded and can still be recorded, for example because the rest is already approved with another refund. If an operator had decided about the first one, the reader used to ask only what had arrived.
+- Report an answer that names no clear collected amount as invalid for such a refund. It used to come back without a number to compare.
+- Say that LND gives up a part on purpose if the closing transaction has no output for it.
+- Let the trial script wait until every node knows the other nodes and not only their channels. One run stopped at the first payment, probably because of that.
 - Name the earlier reports in LND's own tracker. Several things that the trial showed had been reported there before.
 - Count Fuses and cancellations on mainnet only inside the window. The momentum before it was read too. It held no block, so the totals stay the same. The script also checks `--days` before it asks a node.
 - Name the LND version of the trial in the machine-readable evidence, and check it against the recorded answers.

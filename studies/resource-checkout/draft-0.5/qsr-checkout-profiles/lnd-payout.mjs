@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { fixtureProfile } from '../qsr-checkout-journal/fixture-profiles.mjs';
 import {
-  longestInvoiceText, longestRefundInvoiceMs, PayoutConflictError, refundFailureMarginMs, RefundPayableError,
+  longestInvoiceText, longestRefundInvoiceMs, PayoutConflictError, PayoutDecidedError, refundFailureMarginMs, RefundPayableError,
 } from '../qsr-checkout-journal/refund-rules.mjs';
 import { int64, lndFixturePaymentId, lookupHash, positiveInt64 } from './lnd-values.mjs';
 
@@ -158,11 +158,16 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
       }
       // Money on its way for anything but the open approval would be paid beside it.
       if (state === 'in-flight') return result(['open', 'paid'].includes(recorded) ? 'payout-in-flight' : 'payout-conflict');
-      if (recorded === 'partly-paid' || (known.decided && state === 'confirmed')) {
-        // An operator already recorded what the customer collected. LND cannot know that better, so its answer changes nothing.
-        const { collectedMsat: recordedMsat, amountMsat } = known;
-        return { ...result(recordedMsat === amountMsat ? 'payout-confirmed' : 'payout-partly-paid'), recordedMsat, collectedMsat: collectedMsat(payment) };
-      }
+      const collected = collectedMsat(payment);
+      // An operator already recorded what the customer collected. LND cannot know that better, so its answer changes nothing.
+      const decided = ({ collectedMsat: recordedMsat, recordableMsat, amountMsat }) => {
+        // The operator compares both amounts. So an answer without a clear one must not pass for the same.
+        if (!Number.isSafeInteger(collected)) return result('invalid-observation');
+        const status = recordedMsat === amountMsat ? 'payout-confirmed'
+          : collected - recordedMsat <= recordableMsat ? 'payout-partly-paid' : 'payout-conflict';
+        return { ...result(status), recordedMsat, collectedMsat: collected };
+      };
+      if (recorded === 'partly-paid' || (known.decided && state === 'confirmed')) return decided(known);
       if (positiveInt64(payment.value_msat) !== known.amountMsat) return result('invalid-observation');
       if (state === 'failed') {
         if (refundInvoice === null) {
@@ -193,13 +198,12 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         if (!hex32.test(preimage) || createHash('sha256').update(Buffer.from(preimage, 'hex')).digest('hex') !== hash) {
           return result('invalid-observation');
         }
-        const collected = collectedMsat(payment);
         if (!Number.isSafeInteger(collected)) return result('invalid-observation');
         observation.receiptId = lndFixturePaymentId(preimage);
         if (collected < observation.amountMsat) {
           // Ask the customer what arrived. Then recordPartialPayout() keeps the rest owed, unless another refund was approved.
           if (recorded === 'paid') return result('payout-confirmed');
-          const recordable = recorded === 'open' || known.replaceable;
+          const recordable = recorded === 'open' || Math.max(collected, 1) <= known.recordableMsat;
           return { ...result(recordable ? 'payout-partly-paid' : 'payout-conflict'), collectedMsat: collected, receiptId: observation.receiptId };
         }
       }
@@ -210,8 +214,8 @@ export function createLndFixturePayoutObserver({ journal, readFixtureLookup, clo
         if (error instanceof PayoutConflictError) return result('payout-conflict');
         // The journal has a clock of its own, which may run behind this one.
         if (error instanceof RefundPayableError) return result('payout-failed-waiting');
-        // An operator can have recorded a part in the meantime. That counts more than this answer.
-        if (journal.readPayoutStatus(orderId, payoutId)?.status === 'partly-paid') return result('payout-partly-paid');
+        // An operator has recorded something else since this reader looked. That counts more than this answer.
+        if (error instanceof PayoutDecidedError) return decided(journal.readPayoutStatus(orderId, payoutId));
         throw error;
       }
       const matches = outcome.payoutId === payoutId &&

@@ -85,7 +85,7 @@ We searched it on 26 December 2026, after the trial. Several of these points had
 | No limit on overpayment | [#7634](https://github.com/lightningnetwork/lnd/issues/7634), open since 2023. The rule in BOLT 4 is only a recommendation. |
 | A paid invoice that is paid again | [#2208](https://github.com/lightningnetwork/lnd/issues/2208) from 2018 and [#6791](https://github.com/lightningnetwork/lnd/issues/6791) from 2022, both closed. Payments without the secret of the invoice could do that. LND has refused them since invoices require it, unless the preimage comes along as in this trial. |
 
-We found no report of a second payment through the preimage, nor of the two refunds with a closed channel: the success that is not complete, and the failure although the customer collected everything. That does not make them new, and it does not mean that LND is wrong.
+We found no report of a second payment through the preimage, nor of the two refunds with a closed channel: the success that is not complete, and the failure although the customer collected everything. That does not make them new, and it does not mean that LND is wrong. Both lost parts were too small for an own output in the closing transaction. LND [fails such a part at once](https://github.com/lightningnetwork/lnd/blob/116a9f6049b8d537ed6d0cfb04336501b7daf447/contractcourt/channel_arbitrator.go#L1903-L1907), and its code says so. Nothing on the chain could show later whether the customer collected it.
 
 ## Review the refund reader without Zenon
 
@@ -93,11 +93,11 @@ The reader needs neither the journal nor anything from Zenon. It is one [file of
 
 | Call | What it is for |
 | --- | --- |
-| `readPayoutStatus()` | What was approved, what is recorded, when the refund invoice expires, which channels were closed before the refund, and since when it is seen as failed |
+| `readPayoutStatus()` | What was approved, what is recorded, how much more can still be recorded (`recordableMsat`), when the refund invoice expires, which channels were closed before the refund, and since when it is seen as failed |
 | `notePayoutSeen()` | To save that LND knew the refund, so that nobody sends it again, and when it failed first. A new attempt clears that time. |
-| `observeCompensation()` | To record a success or a final failure |
+| `observeCompensation()` | To record a success or a final failure. If an operator has recorded another amount with `recordPartialPayout()` in the meantime, the journal keeps it and answers with a `PayoutDecidedError`. |
 
-This describes the reader for a review. It is no specification for a ledger of your own. The reader accepts only a payment of the approved amount and stops at a missing expiry, but it relies on the ledger for the rest. For example, a claim must never have two approved refunds at a time, a refund must be sent only once, and a success that shows up after a recorded failure must still count. The [journal](qsr-checkout-journal/journal.mjs) does that, and its [rules for failed refunds](README.md#failed-payouts) say what an operator has to do. Two of the [packaged cases](qsr-checkout-profiles/lnd-payout.test.mjs) run the reader on a small ledger in memory, which leaves these rules out.
+This describes the reader for a review. It is no specification for a ledger of your own. The reader accepts only a payment of the approved amount and stops at a missing expiry, but it relies on the ledger for the rest. For example, a claim must never have two approved refunds at a time, a refund must be sent only once, and a success that shows up after a recorded failure must still count, unless an operator has decided otherwise. The [journal](qsr-checkout-journal/journal.mjs) does that, and its [rules for failed refunds](README.md#failed-payouts) say what an operator has to do. Two of the [packaged cases](qsr-checkout-profiles/lnd-payout.test.mjs) run the reader on a small ledger in memory, which leaves these rules out.
 
 One question we cannot answer ourselves: when does an operator of LND treat a refund as failed for good? [Answers are welcome in issue #41](https://github.com/edgepillar/bitcoin-payments-zenon/issues/41).
 

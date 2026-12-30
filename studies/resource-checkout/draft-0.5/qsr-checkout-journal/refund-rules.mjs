@@ -14,3 +14,5 @@ export const longestInvoiceText = 7_089;
 export class PayoutConflictError extends Error {}
 /** A refund is reported as failed while its invoice can still be paid. */
 export class RefundPayableError extends Error {}
+/** A payout is reported with another outcome than an operator recorded for it. Only another decision can change that one. */
+export class PayoutDecidedError extends Error {}
